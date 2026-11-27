@@ -8,6 +8,7 @@ import (
 	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/branch"
 	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/branchprotection"
 	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/clone"
+	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/contents"
 	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/create"
 	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/delete"
 	"gitcode.com/gitcode-cli/cli/pkg/cmd/repo/edit"
@@ -39,6 +40,7 @@ func NewCmdRepo(f *cmdutil.Factory) *cobra.Command {
 	cmd.AddCommand(branchprotection.NewCmdBranchProtection(f))
 	cmd.AddCommand(prsettings.NewCmdPRSettings(f))
 	cmd.AddCommand(clone.NewCmdClone(f, nil))
+	cmd.AddCommand(contents.NewCmdContents(f))
 	cmd.AddCommand(create.NewCmdCreate(f, nil))
 	cmd.AddCommand(edit.NewCmdEdit(f, nil))
 	cmd.AddCommand(fork.NewCmdFork(f, nil))
