@@ -92,6 +92,10 @@ func viewRun(opts *viewOptions) error {
 		return cmdutil.WrapNotFound(err, "file %q not found in %s/%s", opts.Path, owner, repo)
 	}
 
+	if content.Type == "dir" {
+		return viewDirectory(opts, content)
+	}
+
 	if opts.JSON {
 		return cmdutil.WriteJSON(opts.IO.Out, viewResult{
 			Path:     content.Path,
@@ -103,12 +107,29 @@ func viewRun(opts *viewOptions) error {
 		})
 	}
 
-	if content.Type == "dir" {
-		fmt.Fprintf(opts.IO.Out, "%s\n", content.Path)
-		return nil
+	fmt.Fprint(opts.IO.Out, decodeContent(content))
+	return nil
+}
+
+// viewDirectory prints the child entries of a directory path. The server
+// returns a directory as an array of entries, so this reuses the list output
+// shape: one path per line (or a JSON array of paths).
+func viewDirectory(opts *viewOptions, content *api.RepositoryContent) error {
+	paths := make([]string, 0, len(content.Entries))
+	for _, e := range content.Entries {
+		p := e.Path
+		if p == "" {
+			p = e.Name
+		}
+		paths = append(paths, p)
 	}
 
-	fmt.Fprint(opts.IO.Out, decodeContent(content))
+	if opts.JSON {
+		return cmdutil.WriteJSON(opts.IO.Out, paths)
+	}
+	for _, p := range paths {
+		fmt.Fprintln(opts.IO.Out, p)
+	}
 	return nil
 }
 
