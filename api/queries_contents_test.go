@@ -49,6 +49,30 @@ func TestGetRepositoryContentOmitsEmptyRef(t *testing.T) {
 	}
 }
 
+func TestGetRepositoryContentParsesDirectory(t *testing.T) {
+	t.Parallel()
+	client := newAuthTestClient(func(req *http.Request) (*http.Response, error) {
+		return authTestResponse(http.StatusOK, `[
+			{"type":"file","name":"a.txt","path":"docs/a.txt","sha":"1"},
+			{"type":"dir","name":"b","path":"docs/b","sha":"2"}
+		]`), nil
+	})
+
+	c, err := GetRepositoryContent(client, "owner", "repo", "docs", "main")
+	if err != nil {
+		t.Fatalf("GetRepositoryContent() error = %v", err)
+	}
+	if c.Type != "dir" {
+		t.Fatalf("Type = %q, want dir", c.Type)
+	}
+	if len(c.Entries) != 2 {
+		t.Fatalf("len(Entries) = %d, want 2", len(c.Entries))
+	}
+	if c.Entries[0].Path != "docs/a.txt" || c.Entries[1].Type != "dir" {
+		t.Fatalf("unexpected entries: %+v", c.Entries)
+	}
+}
+
 func TestListRepositoryFilesBuildsQuery(t *testing.T) {
 	t.Parallel()
 	var gotPath string
