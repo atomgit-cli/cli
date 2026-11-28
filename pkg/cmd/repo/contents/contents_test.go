@@ -140,6 +140,58 @@ func TestViewRunJSON(t *testing.T) {
 	}
 }
 
+func TestViewRunDirectoryListsEntries(t *testing.T) {
+	t.Setenv("GC_TOKEN", "test-token")
+	io, _, out, _ := iostreams.Test()
+	opts := &viewOptions{
+		IO: io,
+		HttpClient: func() (*http.Client, error) {
+			return &http.Client{Transport: testutil.NewRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return contentsTestResponse(http.StatusOK, `[
+					{"type":"file","name":"a.txt","path":"docs/a.txt","sha":"1"},
+					{"type":"dir","name":"b","path":"docs/b","sha":"2"}
+				]`), nil
+			})}, nil
+		},
+		Repository: "owner/repo",
+		Path:       "docs",
+	}
+
+	if err := viewRun(opts); err != nil {
+		t.Fatalf("viewRun() error = %v", err)
+	}
+	if strings.TrimSpace(out.String()) != "docs/a.txt\ndocs/b" {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestViewRunDirectoryJSON(t *testing.T) {
+	t.Setenv("GC_TOKEN", "test-token")
+	io, _, out, _ := iostreams.Test()
+	opts := &viewOptions{
+		IO: io,
+		HttpClient: func() (*http.Client, error) {
+			return &http.Client{Transport: testutil.NewRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return contentsTestResponse(http.StatusOK, `[{"type":"file","name":"a.txt","path":"docs/a.txt","sha":"1"}]`), nil
+			})}, nil
+		},
+		Repository: "owner/repo",
+		Path:       "docs",
+		JSON:       true,
+	}
+
+	if err := viewRun(opts); err != nil {
+		t.Fatalf("viewRun() error = %v", err)
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(out.String()), &paths); err != nil {
+		t.Fatalf("output is not valid JSON array: %v (%s)", err, out.String())
+	}
+	if len(paths) != 1 || paths[0] != "docs/a.txt" {
+		t.Fatalf("unexpected paths: %v", paths)
+	}
+}
+
 func TestListRun(t *testing.T) {
 	t.Setenv("GC_TOKEN", "test-token")
 	io, _, out, _ := iostreams.Test()
