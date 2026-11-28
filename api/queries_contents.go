@@ -1,6 +1,11 @@
 package api
 
-import "net/url"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/url"
+)
 
 // RepositoryContent represents a file or directory entry returned by the
 // repository contents API. For files, Content holds the base64-encoded
@@ -16,6 +21,11 @@ type RepositoryContent struct {
 	URL         string `json:"url"`
 	HTMLURL     string `json:"html_url"`
 	DownloadURL string `json:"download_url"`
+
+	// Entries holds the child entries when Type is "dir". The server returns a
+	// directory path as an array, so this field is only populated for
+	// directories and is never serialized back out.
+	Entries []RepositoryContent `json:"-"`
 }
 
 // ContentCommitUser is an author or committer of a content commit.
@@ -62,14 +72,35 @@ type DeleteContentOptions struct {
 
 // GetRepositoryContent fetches the content (or directory entry) at path in a
 // repository. It calls GET /repos/{owner}/{repo}/contents/{path}.
+//
+// The server returns a single object for a file but an array for a directory.
+// A directory response is normalized into a RepositoryContent with Type "dir"
+// and its child entries populated in Entries, so callers can distinguish the
+// two shapes without unmarshalling into the wrong Go type.
 func GetRepositoryContent(client *Client, owner, repo, path, ref string) (*RepositoryContent, error) {
 	p := contentPath(owner, repo, path) + newQueryBuilder().
 		Set("ref", ref).
 		String()
 
-	var content RepositoryContent
-	if err := client.Get(p, &content); err != nil {
+	var raw json.RawMessage
+	if err := client.Get(p, &raw); err != nil {
 		return nil, err
+	}
+
+	// A directory listing is a JSON array; a file is a JSON object. Trim
+	// leading whitespace before peeking at the first byte.
+	trimmed := bytes.TrimLeft(raw, " \t\r\n")
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var entries []RepositoryContent
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return nil, fmt.Errorf("failed to parse directory response: %w", err)
+		}
+		return &RepositoryContent{Type: "dir", Path: path, Entries: entries}, nil
+	}
+
+	var content RepositoryContent
+	if err := json.Unmarshal(raw, &content); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 	return &content, nil
 }
