@@ -104,6 +104,9 @@ docker compose up gc
 - `repo branch view`
 - `repo branch list`
 - `repo branch-protection list`
+- `repo contents list`
+- `repo contents raw`
+- `repo contents view`
 - `repo pr-settings view`
 - `actions run list`
 - `actions run view`
@@ -161,6 +164,9 @@ docker compose up gc
 - `actions setting enable|disable`
 - `actions workflow run`
 - `repo branch create`
+- `repo contents create`
+- `repo contents delete`
+- `repo contents update`
 - `repo edit`
 - `repo pr-settings update`
 - `ssh-key add`
@@ -595,6 +601,123 @@ gc repo branch-protection delete "main" -R owner/repo
 - `<wildcard>`（必填位置参数）：要删除的分支通配符。
 - `--yes`/`-y` 跳过确认（非 TTY 环境必须传 `--yes`）。
 - 退出码：`0` 成功；`1` 通用错误；`2` 参数错误；`3` 规则不存在（HTTP 404）；`4` 认证错误。
+
+### repo contents view - 查看文件内容
+
+查看仓库中指定文件的内容，自动解码 base64 后输出到 stdout。
+
+```bash
+# 查看文件
+gc repo contents view README.md -R owner/repo
+
+# 查看指定 ref 的文件
+gc repo contents view docs/guide.md -R owner/repo --ref develop
+
+# JSON 输出
+gc repo contents view README.md -R owner/repo --json
+```
+
+说明：
+- `--ref` 指定分支、tag 或 commit，默认为仓库默认分支。
+- `--json` 输出 `path`、`type`、`size`、`sha`、`encoding`、`content`（解码后）字段。
+- 退出码：`0` 成功；`2` 参数错误；`3` 文件不存在（HTTP 404）；`4` 认证错误。
+
+### repo contents list - 列出文件
+
+列出仓库中的文件路径，可用位置参数按文件名过滤。
+
+```bash
+# 列出全部文件
+gc repo contents list -R owner/repo
+
+# 按文件名过滤
+gc repo contents list README -R owner/repo
+
+# JSON 输出
+gc repo contents list -R owner/repo --json
+```
+
+说明：
+- 可选位置参数 `<path>` 作为 `file_name` 过滤条件。
+- `--ref` 指定分支、tag 或 commit。
+- `--json` 输出字符串数组到 stdout。
+- 退出码：`0` 成功；`1` 通用错误；`3` 仓库不存在；`4` 认证错误。
+
+### repo contents raw - 查看 raw 文件内容
+
+直接输出文件的原始内容，不额外包装或解码，适合管道到本地文件。
+
+```bash
+# 输出 raw 内容
+gc repo contents raw README.md -R owner/repo
+
+# 保存到本地文件
+gc repo contents raw README.md -R owner/repo > README.md
+```
+
+说明：
+- `--ref` 指定分支、tag 或 commit。
+- 退出码：`0` 成功；`2` 参数错误；`3` 文件不存在；`4` 认证错误。
+
+### repo contents create - 新建文件
+
+在仓库中新建文件。内容通过 `--content` 或 `--file`（`-` 表示 stdin）提供。
+
+```bash
+# 从字符串创建
+gc repo contents create docs/notes.md --message "add notes" --content "hello" -R owner/repo --yes
+
+# 从本地文件创建
+gc repo contents create docs/notes.md --message "add notes" --file notes.md -R owner/repo --yes
+
+# 从 stdin 创建
+cat notes.md | gc repo contents create docs/notes.md --message "add notes" --file - -R owner/repo --yes
+```
+
+说明：
+- `--message`（必填）提交信息；`--content` 与 `--file` 互斥且必须提供其一。
+- `--branch` 指定提交分支，默认为仓库默认分支。
+- 内容经 secret 扫描，命中当前 `GC_TOKEN`/`GITCODE_TOKEN` 值会拒绝提交。
+- `--yes`/`-y` 跳过确认（非 TTY 环境必须传 `--yes`）。
+- `--json` 输出 `path`、`action`、`commit` 字段。
+- 退出码：`0` 成功；`1` 通用错误；`2` 参数错误；`4` 认证错误。
+
+### repo contents update - 更新文件
+
+更新仓库中已存在文件的内容，先读取最新 SHA 再覆盖写入。
+
+```bash
+# 从字符串更新
+gc repo contents update docs/notes.md --message "update notes" --content "world" -R owner/repo --yes
+
+# 从本地文件更新
+gc repo contents update docs/notes.md --message "update notes" --file notes.md -R owner/repo --yes
+```
+
+说明：
+- `--message`（必填）提交信息；`--content` 与 `--file` 互斥且必须提供其一。
+- `--branch` 指定提交分支。
+- 内容经 secret 扫描；`--yes` 跳过确认。
+- `--json` 输出 `path`、`action`、`commit` 字段。
+- 退出码：`0` 成功；`2` 参数错误；`3` 文件不存在（HTTP 404）；`4` 认证错误。
+
+### repo contents delete - 删除文件
+
+删除仓库中的文件，先读取最新 SHA 再删除。
+
+```bash
+# 删除文件（交互确认）
+gc repo contents delete docs/notes.md --message "remove notes" -R owner/repo
+
+# 删除文件（跳过确认）
+gc repo contents delete docs/notes.md --message "remove notes" -R owner/repo --yes
+```
+
+说明：
+- `--message`（必填）提交信息；`--branch` 指定提交分支。
+- `--yes`/`-y` 跳过确认（非 TTY 环境必须传 `--yes`）。
+- `--json` 输出 `path`、`action`、`commit` 字段。
+- 退出码：`0` 成功；`2` 参数错误；`3` 文件不存在；`4` 认证错误。
 
 ### repo pr-settings view - 查看 PR 门禁设置
 
