@@ -270,6 +270,20 @@ function runNpm(metadata, args, timeout = 15000) {
   }
 }
 
+// npm 11 prints a single `npm view <package> <field> --json` value as the
+// bare value ("1.2.3"); npm 12 wraps it in a one-element array. Every caller
+// and the `--check --json` result need the string on both majors, so exactly
+// one stable version is required here, where the registry output enters.
+// Mirrors lib/bootstrap-update-helper.js.
+function parseLatestVersion(stdout) {
+  const value = JSON.parse(stdout);
+  const latest = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  if (typeof latest !== "string" || !stableVersion(latest)) {
+    throw new Error(`registry latest is not a stable semantic version: ${JSON.stringify(value)}`);
+  }
+  return latest;
+}
+
 function checkLatest(metadata) {
   let lastError;
   for (let attempt = 1; attempt <= CHECK_ATTEMPTS; attempt += 1) {
@@ -279,9 +293,7 @@ function checkLatest(metadata) {
       CHECK_TIMEOUT_MS
     );
     if (!result.error && result.status === 0) {
-      const latest = JSON.parse(result.stdout);
-      if (!stableVersion(latest)) throw new Error(`registry latest is not a stable semantic version: ${latest}`);
-      return latest;
+      return parseLatestVersion(result.stdout);
     }
     lastError = result.error || new Error((result.stderr || "npm registry check failed").trim());
     // Deterministic registry errors (package deleted or renamed, auth or

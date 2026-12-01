@@ -490,6 +490,57 @@ func TestCheckNowReportsUnparseableHelperOutput(t *testing.T) {
 	}
 }
 
+// TestCheckNowDecodesRealHelperResult runs the shipped bootstrap helper rather
+// than a stub of it. The two sides of this contract were each tested against
+// stubs of the other, so npm 12 printing a single `npm view` value as a
+// one-element array reached CheckNow as an array and failed every foreground
+// `gitcode update` on bootstrap installs.
+func TestCheckNowDecodesRealHelperResult(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available for the bootstrap helper")
+	}
+	helper, err := filepath.Abs(filepath.Join("..", "..", "npm", "lib", "bootstrap-update-helper.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(helper); err != nil {
+		t.Skip("npm wrapper sources are not available")
+	}
+	dir := t.TempDir()
+	// What npm 12 prints for `npm view <package> dist-tags.latest --json`.
+	npmStub := filepath.Join(dir, "npm-cli.js")
+	if err := os.WriteFile(npmStub, []byte("process.stdout.write('[\\n  \"1.2.3\"\\n]\\n');\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("GC_STATE_DIR", filepath.Join(dir, "state"))
+	manifest := &Manifest{
+		Distribution: "npm-bootstrap",
+		Version:      "1.2.3",
+		TargetDir:    dir,
+		Node:         node,
+		NPM:          npmStub,
+		Helper:       helper,
+		path:         filepath.Join(dir, ".gitcode-install.json"),
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := CheckNow(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "current" || result.Latest != "1.2.3" {
+		t.Fatalf("unexpected check result: %#v", result)
+	}
+}
+
 func stubCheckHelper(t *testing.T, script string) (string, string) {
 	t.Helper()
 	node, err := exec.LookPath("node")

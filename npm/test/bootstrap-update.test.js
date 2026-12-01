@@ -103,6 +103,51 @@ test("bootstrap registry checks fail fast on deterministic errors", () => {
   assert.strictEqual(Number(fs.readFileSync(attemptsFile, "utf8")), 1, "E404 must not be retried");
 });
 
+// npm 11 prints a single `npm view <package> <field> --json` value as the
+// bare value ("0.0.2"); npm 12 wraps it in a one-element array.
+function npmViewStub(dir, stdout) {
+  const stub = path.join(dir, "npm-cli.js");
+  fs.writeFileSync(stub, `process.stdout.write(${JSON.stringify(stdout)});\n`);
+  return stub;
+}
+
+test("bootstrap latest-version checks unwrap the array that npm 12 prints for a single field", () => {
+  const stub = npmViewStub(fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-array-")), '[\n  "0.0.2"\n]\n');
+  assert.strictEqual(latestVersion({ npm: stub }), "0.0.2");
+});
+
+test("bootstrap latest-version checks reject npm view output that is not exactly one stable version", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-unexpected-"));
+  const outputs = ["[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", '{"latest": "0.0.2"}\n'];
+  for (const stdout of outputs) {
+    assert.throws(() => latestVersion({ npm: npmViewStub(dir, stdout) }), /registry latest is not stable/, stdout);
+  }
+});
+
+test("bootstrap --check --json reports the latest version as a string when npm prints an array", { timeout: 30000 }, () => {
+  // The Go side decodes this object into a struct whose `latest` is a string;
+  // an array there fails every foreground `gitcode update`.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-array-"));
+  const stub = npmViewStub(root, '[\n  "0.0.2"\n]\n');
+  const manifestFile = path.join(root, "install.json");
+  fs.writeFileSync(manifestFile, JSON.stringify({
+    distribution: "npm-bootstrap",
+    version: "0.0.1",
+    targetDir: root,
+    npm: stub,
+    helper: path.join(root, "helper.js"),
+  }));
+  const result = spawnSync(process.execPath, [path.join(__dirname, "..", "lib", "bootstrap-update-helper.js"), "--check", "--json", "--manifest", manifestFile], {
+    encoding: "utf8",
+    timeout: 20000,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, GC_STATE_DIR: path.join(root, "state") },
+  });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.strictEqual(payload.status, "available");
+  assert.strictEqual(payload.latest, "0.0.2");
+});
+
 test("a prerelease bootstrap current is reported as available", { timeout: 30000 }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-prerelease-"));
   const { stub } = flakyNpmStub(root, 0, "0.0.2");

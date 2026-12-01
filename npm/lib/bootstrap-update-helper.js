@@ -309,6 +309,20 @@ function runNpm(manifest, args, timeout) {
   }
 }
 
+// npm 11 prints a single `npm view <package> <field> --json` value as the
+// bare value ("1.2.3"); npm 12 wraps it in a one-element array. The Go binary
+// decodes the check result into a struct whose `latest` is a string, so
+// exactly one stable version is required here, where the registry output
+// enters. Mirrors lib/update.js.
+function parseLatestVersion(stdout) {
+  const value = JSON.parse(stdout);
+  const latest = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  if (typeof latest !== "string" || !stableVersion(latest)) {
+    throw new Error(`registry latest is not stable: ${JSON.stringify(value)}`);
+  }
+  return latest;
+}
+
 function latestVersion(manifest) {
   let lastError;
   for (let attempt = 1; attempt <= CHECK_ATTEMPTS; attempt += 1) {
@@ -318,9 +332,7 @@ function latestVersion(manifest) {
       CHECK_TIMEOUT_MS
     );
     if (!result.error && result.status === 0) {
-      const version = JSON.parse(result.stdout);
-      if (!stableVersion(version)) throw new Error(`registry latest is not stable: ${version}`);
-      return version;
+      return parseLatestVersion(result.stdout);
     }
     lastError = result.error || new Error((result.stderr || "npm registry check failed").trim());
     // Deterministic registry errors (package deleted or renamed, auth or

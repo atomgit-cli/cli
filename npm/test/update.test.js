@@ -162,6 +162,46 @@ test("latest-version checks query the installed coordinate on the official regis
   assert.strictEqual(checkLatest({ npm: stub }), "1.2.3");
 });
 
+// npm 11 prints a single `npm view <package> <field> --json` value as the
+// bare value ("1.2.3"); npm 12 wraps it in a one-element array.
+function npmViewStub(dir, stdout) {
+  const stub = path.join(dir, "npm-cli.js");
+  fs.writeFileSync(stub, `process.stdout.write(${JSON.stringify(stdout)});\n`);
+  return stub;
+}
+
+test("latest-version checks unwrap the array that npm 12 prints for a single field", () => {
+  const stub = npmViewStub(fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-array-")), '[\n  "1.2.3"\n]\n');
+  assert.strictEqual(checkLatest({ npm: stub }), "1.2.3");
+});
+
+test("latest-version checks reject npm view output that is not exactly one stable version", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-unexpected-"));
+  const outputs = ["[]\n", '["1.2.3", "1.2.4"]\n', '[["1.2.3"]]\n', '[{"version": "1.2.3"}]\n', "[1]\n", '{"latest": "1.2.3"}\n'];
+  for (const stdout of outputs) {
+    assert.throws(() => checkLatest({ npm: npmViewStub(dir, stdout) }), /registry latest is not a stable semantic version/, stdout);
+  }
+});
+
+test("update results report the latest version as a string when npm prints an array", { timeout: 30000 }, () => {
+  // `gitcode update --check --json` prints this result object as-is; `latest`
+  // is documented and consumed as a string.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-array-"));
+  const stateDir = path.join(dir, "state");
+  const stateFile = path.join(stateDir, "update-state.json");
+  const stub = npmViewStub(dir, '[\n  "0.0.1"\n]\n');
+  const previousStateDir = process.env.GC_STATE_DIR;
+  process.env.GC_STATE_DIR = stateDir;
+  try {
+    const result = runUpdate({ stateFile, metadata: { global: true, distribution: "npm", prefix: dir, npm: stub } });
+    assert.strictEqual(result.status, "current");
+    assert.strictEqual(result.latest, "0.0.1");
+  } finally {
+    if (previousStateDir === undefined) delete process.env.GC_STATE_DIR;
+    else process.env.GC_STATE_DIR = previousStateDir;
+  }
+});
+
 test("global updater falls back when the recorded npm runtime is stale", () => {
   const command = npmCommand({ npm: path.join(os.tmpdir(), "missing-npm-cli.js") });
   assert.ok(command.command);
