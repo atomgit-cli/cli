@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -487,6 +488,71 @@ func TestCheckNowReportsUnparseableHelperOutput(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "bad helper") {
 		t.Fatalf("error must fall back to helper stderr, got %q", err.Error())
+	}
+}
+
+// TestCheckNowDecodesRealHelperResult runs the bootstrap helper from the
+// source tree rather than a stub of it. The Go side was only ever tested
+// against a stub helper, and the helper's own tests never fed npm 12's
+// output. So a single `npm view` value printed as a one-element array
+// reached CheckNow as an array, and `gitcode update` failed on every
+// bootstrap install on npm 12 (`--check` does not decode the result and
+// survived).
+func TestCheckNowDecodesRealHelperResult(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available for the bootstrap helper")
+	}
+	helper, err := filepath.Abs(filepath.Join("..", "..", "npm", "lib", "bootstrap-update-helper.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(helper); err != nil {
+		// The helper moved or was renamed: without it this test would pass
+		// silently everywhere and the contract would be unprotected.
+		t.Fatalf("bootstrap helper source not found: %v", err)
+	}
+	cases := []struct {
+		name, printed, wantStatus, wantLatest string
+	}{
+		// What npm 12 prints for `npm view <package> dist-tags.latest --json`.
+		{"current", "[\n  \"1.2.3\"\n]\n", "current", "1.2.3"},
+		{"available", "[\n  \"1.2.4\"\n]\n", "available", "1.2.4"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			npmStub := filepath.Join(dir, "npm-cli.js")
+			if err := os.WriteFile(npmStub, []byte("process.stdout.write("+strconv.Quote(tc.printed)+");\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the helper away from the user's real state and configuration.
+			t.Setenv("GC_STATE_DIR", filepath.Join(dir, "state"))
+			t.Setenv("GC_CONFIG_DIR", filepath.Join(dir, "config"))
+			manifest := &Manifest{
+				Distribution: "npm-bootstrap",
+				Version:      "1.2.3",
+				TargetDir:    dir,
+				Node:         node,
+				NPM:          npmStub,
+				Helper:       helper,
+				path:         filepath.Join(dir, ".gitcode-install.json"),
+			}
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := CheckNow(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != tc.wantStatus || result.Latest != tc.wantLatest {
+				t.Fatalf("unexpected check result: %#v", result)
+			}
+		})
 	}
 }
 

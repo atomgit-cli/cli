@@ -270,6 +270,26 @@ function runNpm(metadata, args, timeout = 15000) {
   }
 }
 
+// `npm view <package> <field> --json` prints one value: npm 11 as a JSON
+// string ("1.2.3", quotes included), npm 12 wrapped in a one-element array.
+// Every caller and the `--check --json` result need the string on both
+// majors, so exactly one stable version is required here, where the registry
+// output enters. Mirrors lib/bootstrap-update-helper.js.
+function parseLatestVersion(stdout) {
+  const value = JSON.parse(stdout);
+  const latest = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  if (typeof latest !== "string" || !stableVersion(latest)) {
+    // A plain string keeps the message it always had; anything else is shown
+    // as JSON. summarizeError bounds the text like every other failure. A
+    // blank value is shown quoted, because summarizeError would turn the
+    // blank text itself into "unknown error".
+    const shown = typeof value === "string" && value.trim() ? value : JSON.stringify(value);
+    const detail = summarizeError(shown);
+    throw new Error(`registry latest is not a stable semantic version: ${detail}`);
+  }
+  return latest;
+}
+
 function checkLatest(metadata) {
   let lastError;
   for (let attempt = 1; attempt <= CHECK_ATTEMPTS; attempt += 1) {
@@ -279,9 +299,7 @@ function checkLatest(metadata) {
       CHECK_TIMEOUT_MS
     );
     if (!result.error && result.status === 0) {
-      const latest = JSON.parse(result.stdout);
-      if (!stableVersion(latest)) throw new Error(`registry latest is not a stable semantic version: ${latest}`);
-      return latest;
+      return parseLatestVersion(result.stdout);
     }
     lastError = result.error || new Error((result.stderr || "npm registry check failed").trim());
     // Deterministic registry errors (package deleted or renamed, auth or
