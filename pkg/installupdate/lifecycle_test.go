@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -511,37 +512,47 @@ func TestCheckNowDecodesRealHelperResult(t *testing.T) {
 		// silently everywhere and the contract would be unprotected.
 		t.Fatalf("bootstrap helper source not found: %v", err)
 	}
-	dir := t.TempDir()
-	// What npm 12 prints for `npm view <package> dist-tags.latest --json`.
-	npmStub := filepath.Join(dir, "npm-cli.js")
-	if err := os.WriteFile(npmStub, []byte("process.stdout.write('[\\n  \"1.2.3\"\\n]\\n');\n"), 0o600); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name, printed, wantStatus, wantLatest string
+	}{
+		// What npm 12 prints for `npm view <package> dist-tags.latest --json`.
+		{"current", "[\n  \"1.2.3\"\n]\n", "current", "1.2.3"},
+		{"available", "[\n  \"1.2.4\"\n]\n", "available", "1.2.4"},
 	}
-	// Keep the helper away from the user's real state and configuration.
-	t.Setenv("GC_STATE_DIR", filepath.Join(dir, "state"))
-	t.Setenv("GC_CONFIG_DIR", filepath.Join(dir, "config"))
-	manifest := &Manifest{
-		Distribution: "npm-bootstrap",
-		Version:      "1.2.3",
-		TargetDir:    dir,
-		Node:         node,
-		NPM:          npmStub,
-		Helper:       helper,
-		path:         filepath.Join(dir, ".gitcode-install.json"),
-	}
-	data, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifest.path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := CheckNow(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Status != "current" || result.Latest != "1.2.3" {
-		t.Fatalf("unexpected check result: %#v", result)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			npmStub := filepath.Join(dir, "npm-cli.js")
+			if err := os.WriteFile(npmStub, []byte("process.stdout.write("+strconv.Quote(tc.printed)+");\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the helper away from the user's real state and configuration.
+			t.Setenv("GC_STATE_DIR", filepath.Join(dir, "state"))
+			t.Setenv("GC_CONFIG_DIR", filepath.Join(dir, "config"))
+			manifest := &Manifest{
+				Distribution: "npm-bootstrap",
+				Version:      "1.2.3",
+				TargetDir:    dir,
+				Node:         node,
+				NPM:          npmStub,
+				Helper:       helper,
+				path:         filepath.Join(dir, ".gitcode-install.json"),
+			}
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := CheckNow(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != tc.wantStatus || result.Latest != tc.wantLatest {
+				t.Fatalf("unexpected check result: %#v", result)
+			}
+		})
 	}
 }
 

@@ -164,10 +164,21 @@ test("latest-version checks query the installed coordinate on the official regis
 
 // `npm view <package> <field> --json` prints one value: npm 11 as a JSON
 // string ("1.2.3", quotes included), npm 12 wrapped in a one-element array.
-function npmViewStub(dir, stdout) {
-  const stub = path.join(dir, "npm-cli.js");
-  fs.writeFileSync(stub, `process.stdout.write(${JSON.stringify(stdout)});\n`);
+// The stub appends the arguments of every call to `<stub>.calls`.
+function npmViewStub(dir, stdout, name = "npm-cli.js") {
+  const stub = path.join(dir, name);
+  const calls = `${stub}.calls`;
+  fs.writeFileSync(stub, [
+    'const fs = require("fs");',
+    `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
+    `process.stdout.write(${JSON.stringify(stdout)});`,
+    "",
+  ].join("\n"));
   return stub;
+}
+
+function npmCalls(stub) {
+  return fs.readFileSync(`${stub}.calls`, "utf8").trim().split("\n").map(JSON.parse);
 }
 
 test("latest-version checks unwrap the array that npm 12 prints for a single field", () => {
@@ -178,12 +189,15 @@ test("latest-version checks unwrap the array that npm 12 prints for a single fie
 test("latest-version checks reject npm view output that is not exactly one stable version", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-unexpected-"));
   const outputs = [
-    "[]\n", '["1.2.3", "1.2.4"]\n', '[["1.2.3"]]\n', '[{"version": "1.2.3"}]\n', "[1]\n", '{"latest": "1.2.3"}\n',
-    '"1.2.3-rc.1"\n', '["1.2.3-rc.1"]\n',
+    "[]\n", '["1.2.3", "1.2.4"]\n', '[["1.2.3"]]\n', '[{"version": "1.2.3"}]\n', "[1]\n", "[null]\n", "[true]\n", '{"latest": "1.2.3"}\n',
+    '"1.2.3-rc.1"\n', '["1.2.3-rc.1"]\n', "null\n", "123\n",
   ];
-  for (const stdout of outputs) {
-    assert.throws(() => checkLatest({ npm: npmViewStub(dir, stdout) }), /registry latest is not a stable semantic version/, stdout);
-  }
+  outputs.forEach((stdout, index) => {
+    const stub = npmViewStub(dir, stdout, `reject-${index}.js`);
+    assert.throws(() => checkLatest({ npm: stub }), /registry latest is not a stable semantic version/, stdout);
+    // A value npm has already delivered cannot improve on a retry.
+    assert.strictEqual(npmCalls(stub).length, 1, stdout);
+  });
 });
 
 test("rejected npm view output is reported in a bounded message", () => {
@@ -191,16 +205,27 @@ test("rejected npm view output is reported in a bounded message", () => {
   // A plain string keeps the message it always had, so a failure already
   // recorded for it keeps its fingerprint.
   assert.throws(
-    () => checkLatest({ npm: npmViewStub(dir, '"1.2.3-rc.1"\n') }),
+    () => checkLatest({ npm: npmViewStub(dir, '"1.2.3-rc.1"\n', "prerelease.js") }),
     /^Error: registry latest is not a stable semantic version: 1\.2\.3-rc\.1$/
   );
   // Anything else is shown as JSON, and the text is bounded like every other
-  // failure message.
-  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '["1.2.3", "1.2.4"]\n') }), /: \["1\.2\.3","1\.2\.4"\]$/);
+  // failure message. A blank value is shown quoted, not as "unknown error".
+  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '["1.2.3", "1.2.4"]\n', "two.js") }), /: \["1\.2\.3","1\.2\.4"\]$/);
+  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '""\n', "empty.js") }), /^Error: registry latest is not a stable semantic version: ""$/);
+  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '"  "\n', "blank.js") }), /: "  "$/);
   assert.throws(
-    () => checkLatest({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`) }),
+    () => checkLatest({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`, "long.js") }),
     /^Error: registry latest is not a stable semantic version: x{200}\.\.\.$/
   );
+});
+
+test("latest-version checks fail when npm prints something that is not JSON", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-not-json-"));
+  [["empty.js", ""], ["plain.js", "latest=0.18.0\n"]].forEach(([name, stdout]) => {
+    const stub = npmViewStub(dir, stdout, name);
+    assert.throws(() => checkLatest({ npm: stub }), SyntaxError, JSON.stringify(stdout));
+    assert.strictEqual(npmCalls(stub).length, 1);
+  });
 });
 
 test("update results report the latest version as a string when npm prints an array", { timeout: 30000 }, () => {

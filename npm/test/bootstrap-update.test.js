@@ -105,11 +105,32 @@ test("bootstrap registry checks fail fast on deterministic errors", () => {
 
 // `npm view <package> <field> --json` prints one value: npm 11 as a JSON
 // string ("0.0.2", quotes included), npm 12 wrapped in a one-element array.
-function npmViewStub(dir, stdout) {
-  const stub = path.join(dir, "npm-cli.js");
-  fs.writeFileSync(stub, `process.stdout.write(${JSON.stringify(stdout)});\n`);
+// The stub appends the arguments of every call to `<stub>.calls`.
+function npmViewStub(dir, stdout, name = "npm-cli.js") {
+  const stub = path.join(dir, name);
+  const calls = `${stub}.calls`;
+  fs.writeFileSync(stub, [
+    'const fs = require("fs");',
+    `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
+    `process.stdout.write(${JSON.stringify(stdout)});`,
+    "",
+  ].join("\n"));
   return stub;
 }
+
+function npmCalls(stub) {
+  return fs.readFileSync(`${stub}.calls`, "utf8").trim().split("\n").map(JSON.parse);
+}
+
+test("bootstrap latest-version checks query the installed coordinate on the official registry", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-args-"));
+  const stub = npmViewStub(dir, '[\n  "0.0.2"\n]\n');
+  assert.strictEqual(latestVersion({ npm: stub }), "0.0.2");
+  const argv = npmCalls(stub)[0];
+  for (const expected of ["view", pkgName, "dist-tags.latest", "--json", "--registry=https://registry.npmjs.org"]) {
+    assert.ok(argv.includes(expected), `${expected} expected: ${JSON.stringify(argv)}`);
+  }
+});
 
 test("bootstrap latest-version checks unwrap the array that npm 12 prints for a single field", () => {
   const stub = npmViewStub(fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-array-")), '[\n  "0.0.2"\n]\n');
@@ -119,12 +140,15 @@ test("bootstrap latest-version checks unwrap the array that npm 12 prints for a 
 test("bootstrap latest-version checks reject npm view output that is not exactly one stable version", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-unexpected-"));
   const outputs = [
-    "[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", '{"latest": "0.0.2"}\n',
-    '"0.0.2-rc.1"\n', '["0.0.2-rc.1"]\n',
+    "[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", "[null]\n", "[true]\n", '{"latest": "0.0.2"}\n',
+    '"0.0.2-rc.1"\n', '["0.0.2-rc.1"]\n', "null\n", "4\n",
   ];
-  for (const stdout of outputs) {
-    assert.throws(() => latestVersion({ npm: npmViewStub(dir, stdout) }), /registry latest is not stable/, stdout);
-  }
+  outputs.forEach((stdout, index) => {
+    const stub = npmViewStub(dir, stdout, `reject-${index}.js`);
+    assert.throws(() => latestVersion({ npm: stub }), /registry latest is not stable/, stdout);
+    // A value npm has already delivered cannot improve on a retry.
+    assert.strictEqual(npmCalls(stub).length, 1, stdout);
+  });
 });
 
 test("rejected npm view output is reported in a bounded message", () => {
@@ -132,16 +156,27 @@ test("rejected npm view output is reported in a bounded message", () => {
   // A plain string keeps the message it always had, so a failure already
   // recorded for it keeps its fingerprint.
   assert.throws(
-    () => latestVersion({ npm: npmViewStub(dir, '"0.0.2-rc.1"\n') }),
+    () => latestVersion({ npm: npmViewStub(dir, '"0.0.2-rc.1"\n', "prerelease.js") }),
     /^Error: registry latest is not stable: 0\.0\.2-rc\.1$/
   );
   // Anything else is shown as JSON, and the text is bounded like every other
-  // failure message.
-  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '["0.0.2", "0.0.3"]\n') }), /: \["0\.0\.2","0\.0\.3"\]$/);
+  // failure message. A blank value is shown quoted, not as "unknown error".
+  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '["0.0.2", "0.0.3"]\n', "two.js") }), /: \["0\.0\.2","0\.0\.3"\]$/);
+  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '""\n', "empty.js") }), /^Error: registry latest is not stable: ""$/);
+  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '"  "\n', "blank.js") }), /: "  "$/);
   assert.throws(
-    () => latestVersion({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`) }),
+    () => latestVersion({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`, "long.js") }),
     /^Error: registry latest is not stable: x{200}\.\.\.$/
   );
+});
+
+test("bootstrap latest-version checks fail when npm prints something that is not JSON", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-not-json-"));
+  [["empty.js", ""], ["plain.js", "latest=0.0.2\n"]].forEach(([name, stdout]) => {
+    const stub = npmViewStub(dir, stdout, name);
+    assert.throws(() => latestVersion({ npm: stub }), SyntaxError, JSON.stringify(stdout));
+    assert.strictEqual(npmCalls(stub).length, 1);
+  });
 });
 
 test("bootstrap --check --json reports the latest version as a string when npm prints an array", { timeout: 30000 }, () => {

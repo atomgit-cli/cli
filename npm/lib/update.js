@@ -280,9 +280,11 @@ function parseLatestVersion(stdout) {
   const latest = Array.isArray(value) && value.length === 1 ? value[0] : value;
   if (typeof latest !== "string" || !stableVersion(latest)) {
     // A plain string keeps the message it always had; anything else is shown
-    // as JSON. summarizeError bounds the text like every other failure,
-    // because `update --check` forwards this message untruncated.
-    const detail = summarizeError(typeof value === "string" ? value : JSON.stringify(value));
+    // as JSON. summarizeError bounds the text like every other failure. A
+    // blank value is shown quoted, because summarizeError would turn it into
+    // "unknown error".
+    const shown = typeof value === "string" ? value : JSON.stringify(value);
+    const detail = shown.trim() ? summarizeError(shown) : JSON.stringify(value);
     throw new Error(`registry latest is not a stable semantic version: ${detail}`);
   }
   return latest;
