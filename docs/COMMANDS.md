@@ -3655,7 +3655,7 @@ gc update --json
 - updater 子进程使用最小环境白名单，不继承 GitCode/npm/GitHub/云平台凭证或用户 npm registry 配置；仅保留 PATH、系统目录、状态/配置目录、代理和 CA 等运行所需变量。
 - `--check` 只查询 stable `latest`，不安装。
 - 非 npm 渠道只返回对应包管理器的手工升级说明，不会调用 pip、Homebrew、apt、dnf 或 rpm。
-- `--json` 字段为 `status`、`distribution`、`current`、`latest`、`message`；`latest` 始终是字符串，完成版本检查时是 stable `latest` 的版本号，在 `busy`、`manual`、`error` 这些没有完成检查的状态下是空字符串；JSON 只写 stdout。
+- `--json` 字段为 `status`、`distribution`、`current`、`latest`、`message`；`latest` 始终是字符串，完成版本检查时是 stable `latest` 的版本号，在 `busy`、`manual`、`error` 这些状态下是空字符串；JSON 只写 stdout。
 
 ### config get/set - 更新策略配置
 
