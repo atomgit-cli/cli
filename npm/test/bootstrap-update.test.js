@@ -130,6 +130,10 @@ test("bootstrap latest-version checks query the installed coordinate on the offi
   for (const expected of ["view", pkgName, "dist-tags.latest", "--json", "--registry=https://registry.npmjs.org"]) {
     assert.ok(argv.includes(expected), `${expected} expected: ${JSON.stringify(argv)}`);
   }
+  // Control for the call counts asserted in the other tests of this file:
+  // the stub records every call, not only the first one.
+  assert.strictEqual(latestVersion({ npm: stub }), "0.0.2");
+  assert.strictEqual(npmCalls(stub).length, 2);
 });
 
 test("bootstrap latest-version checks unwrap the array that npm 12 prints for a single field", () => {
@@ -140,7 +144,7 @@ test("bootstrap latest-version checks unwrap the array that npm 12 prints for a 
 test("bootstrap latest-version checks reject npm view output that is not exactly one stable version", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-unexpected-"));
   const outputs = [
-    "[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", "[null]\n", "[true]\n", '{"latest": "0.0.2"}\n',
+    "[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", "[null]\n", "[{}]\n", "[true]\n", '{"latest": "0.0.2"}\n',
     '"0.0.2-rc.1"\n', '["0.0.2-rc.1"]\n', "null\n", "4\n",
   ];
   outputs.forEach((stdout, index) => {
@@ -160,10 +164,16 @@ test("rejected npm view output is reported in a bounded message", () => {
     /^Error: registry latest is not stable: 0\.0\.2-rc\.1$/
   );
   // Anything else is shown as JSON, and the text is bounded like every other
-  // failure message. A blank value is shown quoted, not as "unknown error".
+  // failure message. A blank value is shown quoted, not as "unknown error",
+  // and a long blank value is bounded like any other text.
   assert.throws(() => latestVersion({ npm: npmViewStub(dir, '["0.0.2", "0.0.3"]\n', "two.js") }), /: \["0\.0\.2","0\.0\.3"\]$/);
   assert.throws(() => latestVersion({ npm: npmViewStub(dir, '""\n', "empty.js") }), /^Error: registry latest is not stable: ""$/);
-  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '"  "\n', "blank.js") }), /: "  "$/);
+  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '"  "\n', "blank.js") }), /: " "$/);
+  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '"\\t\\n"\n', "escaped-blank.js") }), /: "\\t\\n"$/);
+  assert.throws(
+    () => latestVersion({ npm: npmViewStub(dir, `${JSON.stringify(" ".repeat(5000))}\n`, "long-blank.js") }),
+    /^Error: registry latest is not stable: " "$/
+  );
   assert.throws(
     () => latestVersion({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`, "long.js") }),
     /^Error: registry latest is not stable: x{200}\.\.\.$/

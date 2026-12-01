@@ -184,12 +184,16 @@ function npmCalls(stub) {
 test("latest-version checks unwrap the array that npm 12 prints for a single field", () => {
   const stub = npmViewStub(fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-array-")), '[\n  "1.2.3"\n]\n');
   assert.strictEqual(checkLatest({ npm: stub }), "1.2.3");
+  // Control for the call counts asserted in the other tests of this file:
+  // the stub records every call, not only the first one.
+  assert.strictEqual(checkLatest({ npm: stub }), "1.2.3");
+  assert.strictEqual(npmCalls(stub).length, 2);
 });
 
 test("latest-version checks reject npm view output that is not exactly one stable version", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-unexpected-"));
   const outputs = [
-    "[]\n", '["1.2.3", "1.2.4"]\n', '[["1.2.3"]]\n', '[{"version": "1.2.3"}]\n', "[1]\n", "[null]\n", "[true]\n", '{"latest": "1.2.3"}\n',
+    "[]\n", '["1.2.3", "1.2.4"]\n', '[["1.2.3"]]\n', '[{"version": "1.2.3"}]\n', "[1]\n", "[null]\n", "[{}]\n", "[true]\n", '{"latest": "1.2.3"}\n',
     '"1.2.3-rc.1"\n', '["1.2.3-rc.1"]\n', "null\n", "123\n",
   ];
   outputs.forEach((stdout, index) => {
@@ -209,10 +213,16 @@ test("rejected npm view output is reported in a bounded message", () => {
     /^Error: registry latest is not a stable semantic version: 1\.2\.3-rc\.1$/
   );
   // Anything else is shown as JSON, and the text is bounded like every other
-  // failure message. A blank value is shown quoted, not as "unknown error".
+  // failure message. A blank value is shown quoted, not as "unknown error",
+  // and a long blank value is bounded like any other text.
   assert.throws(() => checkLatest({ npm: npmViewStub(dir, '["1.2.3", "1.2.4"]\n', "two.js") }), /: \["1\.2\.3","1\.2\.4"\]$/);
   assert.throws(() => checkLatest({ npm: npmViewStub(dir, '""\n', "empty.js") }), /^Error: registry latest is not a stable semantic version: ""$/);
-  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '"  "\n', "blank.js") }), /: "  "$/);
+  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '"  "\n', "blank.js") }), /: " "$/);
+  assert.throws(() => checkLatest({ npm: npmViewStub(dir, '"\\t\\n"\n', "escaped-blank.js") }), /: "\\t\\n"$/);
+  assert.throws(
+    () => checkLatest({ npm: npmViewStub(dir, `${JSON.stringify(" ".repeat(5000))}\n`, "long-blank.js") }),
+    /^Error: registry latest is not a stable semantic version: " "$/
+  );
   assert.throws(
     () => checkLatest({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`, "long.js") }),
     /^Error: registry latest is not a stable semantic version: x{200}\.\.\.$/
