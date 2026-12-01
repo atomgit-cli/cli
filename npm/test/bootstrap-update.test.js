@@ -103,8 +103,8 @@ test("bootstrap registry checks fail fast on deterministic errors", () => {
   assert.strictEqual(Number(fs.readFileSync(attemptsFile, "utf8")), 1, "E404 must not be retried");
 });
 
-// npm 11 prints a single `npm view <package> <field> --json` value as the
-// bare value ("0.0.2"); npm 12 wraps it in a one-element array.
+// `npm view <package> <field> --json` prints one value: npm 11 as a JSON
+// string ("0.0.2", quotes included), npm 12 wrapped in a one-element array.
 function npmViewStub(dir, stdout) {
   const stub = path.join(dir, "npm-cli.js");
   fs.writeFileSync(stub, `process.stdout.write(${JSON.stringify(stdout)});\n`);
@@ -118,15 +118,35 @@ test("bootstrap latest-version checks unwrap the array that npm 12 prints for a 
 
 test("bootstrap latest-version checks reject npm view output that is not exactly one stable version", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-unexpected-"));
-  const outputs = ["[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", '{"latest": "0.0.2"}\n'];
+  const outputs = [
+    "[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", '{"latest": "0.0.2"}\n',
+    '"0.0.2-rc.1"\n', '["0.0.2-rc.1"]\n',
+  ];
   for (const stdout of outputs) {
     assert.throws(() => latestVersion({ npm: npmViewStub(dir, stdout) }), /registry latest is not stable/, stdout);
   }
 });
 
+test("rejected npm view output is reported in a bounded message", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-message-"));
+  // A plain string keeps the message it always had, so a failure already
+  // recorded for it keeps its fingerprint.
+  assert.throws(
+    () => latestVersion({ npm: npmViewStub(dir, '"0.0.2-rc.1"\n') }),
+    /^Error: registry latest is not stable: 0\.0\.2-rc\.1$/
+  );
+  // Anything else is shown as JSON, and the text is bounded like every other
+  // failure message.
+  assert.throws(() => latestVersion({ npm: npmViewStub(dir, '["0.0.2", "0.0.3"]\n') }), /: \["0\.0\.2","0\.0\.3"\]$/);
+  assert.throws(
+    () => latestVersion({ npm: npmViewStub(dir, `${JSON.stringify("x".repeat(5000))}\n`) }),
+    /^Error: registry latest is not stable: x{200}\.\.\.$/
+  );
+});
+
 test("bootstrap --check --json reports the latest version as a string when npm prints an array", { timeout: 30000 }, () => {
   // The Go side decodes this object into a struct whose `latest` is a string;
-  // an array there fails every foreground `gitcode update`.
+  // an array there fails `gitcode update`. Only `--check` does not decode it.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-array-"));
   const stub = npmViewStub(root, '[\n  "0.0.2"\n]\n');
   const manifestFile = path.join(root, "install.json");
@@ -142,7 +162,8 @@ test("bootstrap --check --json reports the latest version as a string when npm p
     timeout: 20000,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, GC_STATE_DIR: path.join(root, "state") },
   });
-  assert.strictEqual(result.status, 0, result.stderr);
+  // In --json mode the helper writes its error object to stdout, not to stderr.
+  assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   const payload = JSON.parse(result.stdout);
   assert.strictEqual(payload.status, "available");
   assert.strictEqual(payload.latest, "0.0.2");

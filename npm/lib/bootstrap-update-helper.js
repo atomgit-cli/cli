@@ -309,16 +309,20 @@ function runNpm(manifest, args, timeout) {
   }
 }
 
-// npm 11 prints a single `npm view <package> <field> --json` value as the
-// bare value ("1.2.3"); npm 12 wraps it in a one-element array. The Go binary
-// decodes the check result into a struct whose `latest` is a string, so
-// exactly one stable version is required here, where the registry output
-// enters. Mirrors lib/update.js.
+// `npm view <package> <field> --json` prints one value: npm 11 as a JSON
+// string ("1.2.3", quotes included), npm 12 wrapped in a one-element array.
+// The Go binary decodes the check result into a struct whose `latest` is a
+// string, so exactly one stable version is required here, where the registry
+// output enters. Mirrors lib/update.js.
 function parseLatestVersion(stdout) {
   const value = JSON.parse(stdout);
   const latest = Array.isArray(value) && value.length === 1 ? value[0] : value;
   if (typeof latest !== "string" || !stableVersion(latest)) {
-    throw new Error(`registry latest is not stable: ${JSON.stringify(value)}`);
+    // A plain string keeps the message it always had; anything else is shown
+    // as JSON. summarizeError bounds the text like every other failure,
+    // because `update --check` forwards this message untruncated.
+    const detail = summarizeError(typeof value === "string" ? value : JSON.stringify(value));
+    throw new Error(`registry latest is not stable: ${detail}`);
   }
   return latest;
 }

@@ -490,11 +490,13 @@ func TestCheckNowReportsUnparseableHelperOutput(t *testing.T) {
 	}
 }
 
-// TestCheckNowDecodesRealHelperResult runs the shipped bootstrap helper rather
-// than a stub of it. The two sides of this contract were each tested against
-// stubs of the other, so npm 12 printing a single `npm view` value as a
-// one-element array reached CheckNow as an array and failed every foreground
-// `gitcode update` on bootstrap installs.
+// TestCheckNowDecodesRealHelperResult runs the bootstrap helper from the
+// source tree rather than a stub of it. The Go side was only ever tested
+// against a stub helper, and the helper's own tests never fed npm 12's
+// output. So a single `npm view` value printed as a one-element array
+// reached CheckNow as an array, and `gitcode update` failed on every
+// bootstrap install on npm 12 (`--check` does not decode the result and
+// survived).
 func TestCheckNowDecodesRealHelperResult(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -505,7 +507,9 @@ func TestCheckNowDecodesRealHelperResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(helper); err != nil {
-		t.Skip("npm wrapper sources are not available")
+		// The helper moved or was renamed: without it this test would pass
+		// silently everywhere and the contract would be unprotected.
+		t.Fatalf("bootstrap helper source not found: %v", err)
 	}
 	dir := t.TempDir()
 	// What npm 12 prints for `npm view <package> dist-tags.latest --json`.
@@ -513,9 +517,9 @@ func TestCheckNowDecodesRealHelperResult(t *testing.T) {
 	if err := os.WriteFile(npmStub, []byte("process.stdout.write('[\\n  \"1.2.3\"\\n]\\n');\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
+	// Keep the helper away from the user's real state and configuration.
 	t.Setenv("GC_STATE_DIR", filepath.Join(dir, "state"))
+	t.Setenv("GC_CONFIG_DIR", filepath.Join(dir, "config"))
 	manifest := &Manifest{
 		Distribution: "npm-bootstrap",
 		Version:      "1.2.3",
