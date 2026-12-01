@@ -105,7 +105,6 @@ docker compose up gc
 - `repo branch list`
 - `repo branch-protection list`
 - `repo contents list`
-- `repo contents raw`
 - `repo contents view`
 - `repo pr-settings view`
 - `actions run list`
@@ -283,6 +282,7 @@ gc auth login --web
 - 登录目标为 `gitcode.com` 且设置了 `GC_TOKEN`/`GITCODE_TOKEN` 时：交互模式会在保存前确认是否仍保存（默认否；确认接受后同样输出下述指引）；非交互模式保存后向 stderr 输出可复制的根治指引（按 `$SHELL` 推断配置文件、按平台适配 sed/PowerShell 语法，含可逆（Unix）/删除式（Windows 用户级）停用定义、`unset`、新开终端 `gc auth status` 验证步骤）。CLI 只输出命令，不会自动修改任何 shell 配置文件。
 - 未设置环境变量时，登录成功输出保持安静（不再打印环境变量优先级提示）。
 - 未显式传 `--with-token` 时需要交互式 TTY；非交互环境会直接报错，避免命令挂起等待输入。
+- 配置目录无法解析时（没有 HOME，也没有设置 `GC_CONFIG_DIR`；或者 HOME、`GC_CONFIG_DIR` 是相对路径、字面 `~`；Windows 上 HOME 对应 USERPROFILE），`auth login` 在读取令牌、打开浏览器和调用接口之前就报错退出 `1`，提示设置变量或改用绝对路径，不会走到保存令牌那一步。
 
 ### auth status - 查看认证状态
 
@@ -349,7 +349,7 @@ gc auth switch second-account --json
 - 每个主机同一时刻只有一个活动账号（`active_user`），所有认证命令使用该账号的 token；`auth switch` 在本地改写 `auth.json` 的 `active_user`，不调用 API。切换后 `gc auth status` 显示新账号。切换是作用域内的操作：在非默认主机上切换只改变该主机的活动账号，不改变默认主机（后续裸命令的目标主机不变——与 `auth login` 的"登录即提升默认主机"语义不同）。
 - 未传 `--hostname` 时按默认主机解析（`GC_HOST` > 上次登录主机 > gitcode.com，与 `auth login` 相同）。
 - 交互模式列出该主机已登录账号（`<序号>. <用户名>`，当前账号带 `(current)` 标记），输入序号或用户名均可（序号优先：账号名恰为数字时按序号解析）；非交互环境（无 TTY 或 `--no-interactive`）未传用户名时返回退出码 `2`。
-- 退出码：`0` 切换成功；`1` 非法主机名、登录状态损坏（如账号名含控制字符）、写入失败、**配置目录不可解析（环境检查先于预检——与 logout 同口径）**；`2` 非交互缺用户名、无效选择、超参数；`3` 目标账号未存储（消息列出可用账号）或主机无任何已存储账号（提示 `gc auth login`）——可解析环境下主机无账号时先返回 `3`，与是否传用户名、是否 TTY 无关。
+- 退出码：`0` 切换成功；`1` 非法主机名、登录状态损坏（如账号名含控制字符）、`auth.json` 无法读取或不是合法 JSON（提示文件损坏）、写入失败、**配置目录不可解析（环境检查先于预检——与 logout 同口径）**；`2` 非交互缺用户名、无效选择、超参数；`3` 目标账号未存储（消息列出可用账号）或主机无任何已存储账号（提示 `gc auth login`）——可解析环境下主机无账号时先返回 `3`，与是否传用户名、是否 TTY 无关。
 - `--json` 输出 `{"hostname":..., "active_user":...}`（字段序 hostname → active_user）。
 - 环境变量 token（`GC_TOKEN` / `GITCODE_TOKEN`）仍优先于已切换账号（该优先级指默认主机 gitcode.com；自定义主机读取本地登录态、不受通用环境变量影响，见 docs/AUTH.md 主机传播语义）——默认主机上切换且环境变量已设置时，stderr 输出一行提示（`--json` 模式不输出该提示，保持纯 JSON）；跨配置目录的并行账号用 `GC_CONFIG_DIR`（见 docs/AUTH.md 一机多账号小节）。
 
@@ -367,7 +367,7 @@ gc auth logout --yes
 
 说明：
 - `auth logout` 会清理本地持久化认证信息；不带用户名时**仅登出当前活跃账号**，同主机其他已存储账号保留（活跃账号自动顺延）；可带 `[<username>]` 位置参数（或 `-u/--username`）登出指定账号——定向登出时确认提示与成功消息回显目标用户名；两者同时传且不同值、任一形态传空串、或超过一个位置参数均返回退出码 `2`（空串拒绝防脚本空变量静默登出活跃账号）；目标账号未存储在该主机时返回退出码 `3` 并列出可用账号（与 `auth switch` 同款）。
-- 目标 hostname 会先校验并归一化；无效 hostname 返回通用错误（退出码 `1`，与 `auth login/status/token/switch` 家族一致——此前 logout 独为参数错误 `2`，已统一）。配置目录不可解析（无 HOME 且无 `GC_CONFIG_DIR`——Windows 为 USERPROFILE）时同样报错退出 `1` 并给出变量指引——登出绝不无据报成功，且**环境检查先于确认门与预检**（两形态口径一致）；可解析空态下裸形态为有据 no-op 成功，退出码 `0`。
+- 目标 hostname 会先校验并归一化；无效 hostname 返回通用错误（退出码 `1`，与 `auth login/status/token/switch` 家族一致——此前 logout 独为参数错误 `2`，已统一）。配置目录不可解析（无 HOME 且无 `GC_CONFIG_DIR`，或 HOME、`GC_CONFIG_DIR` 不是绝对路径——Windows 的 HOME 对应 USERPROFILE）时同样报错退出 `1` 并给出变量指引——登出绝不无据报成功，且**环境检查先于确认门与预检**（两形态口径一致）；可解析空态下裸形态为有据 no-op 成功，退出码 `0`。
 - 默认主机下，若任一 `GC_TOKEN` / `GITCODE_TOKEN` 已设置且非空，命令会把提示写入 stderr，并仅列出这些实际生效的变量，按当前平台给出仅作用于当前终端的清理命令（Unix `unset`，Windows `Remove-Item Env:`）；stdout 只保留成功信息。该提示只清理当前终端，若变量还定义在 shell 配置文件中，需另行移除或更新。自定义主机登出不受通用环境变量影响，不输出该提示。
 - 非交互场景中显式传 `--yes`。
 
@@ -680,7 +680,7 @@ cat notes.md | gc repo contents create docs/notes.md --message "add notes" --fil
 - 内容经 secret 扫描，命中当前 `GC_TOKEN`/`GITCODE_TOKEN` 值会拒绝提交。
 - `--yes`/`-y` 跳过确认（非 TTY 环境必须传 `--yes`）。
 - `--json` 输出 `path`、`action`、`commit` 字段。
-- 退出码：`0` 成功；`1` 通用错误；`2` 参数错误；`4` 认证错误。
+- 退出码：`0` 成功；`1` 通用错误（含内容检查被拒）；`2` 参数错误；`4` 认证错误。
 
 ### repo contents update - 更新文件
 
@@ -699,7 +699,7 @@ gc repo contents update docs/notes.md --message "update notes" --file notes.md -
 - `--branch` 指定提交分支。
 - 内容经 secret 扫描；`--yes` 跳过确认。
 - `--json` 输出 `path`、`action`、`commit` 字段。
-- 退出码：`0` 成功；`2` 参数错误；`3` 文件不存在（HTTP 404）；`4` 认证错误。
+- 退出码：`0` 成功；`1` 通用错误（含内容检查被拒）；`2` 参数错误；`3` 文件不存在（HTTP 404）；`4` 认证错误。
 
 ### repo contents delete - 删除文件
 
