@@ -50,7 +50,7 @@
 
 凭证文件落盘遵循安全约束（见 `spec/foundations/security.md`）：文件权限 `0600`、目录权限 `0700`、写入时拒绝符号链接（防 dotfiles 误用；重定向防护由原子替换结构性保证）。若 `auth.json` 是符号链接（如某些 dotfiles 管理方案），`auth login` 将拒绝写入并报错，请删除符号链接后重试。写入为临时文件+原子替换；并发写由配置目录内的 `.gc-lock` 跨进程锁串行化（进程异常退出自动释放；获取等待上限约 10 秒、超时报错——外层包装脚本的超时须大于此值，否则等待中的 gc 会被静默杀死）。`.gc-lock` 无需手动清理，也不应删除：删除不会释放持有者的锁（新文件是新的 inode），反而使后续写入失去串行化保护。进程异常中断（断电、强杀）可能在配置目录留下 `.gc-tmp-*` 临时文件（`0600`、不参与任何命令读取，可安全手动删除；正常写入时会自动清扫超过约 60 秒时限的遗留条目——只读命令不触发）。
 
-在无 HOME 的环境（精简容器、环境被剥离的 systemd/CI）中，读命令按未登录与默认值处理，写命令报错退出 1 并提示设置 HOME（Windows 为 USERPROFILE）或 `GC_CONFIG_DIR`；配置目录解析不会回退到当前目录。HOME（Windows 为 USERPROFILE）或 `GC_CONFIG_DIR` 是相对路径、字面 `~` 时按同样方式处理：写命令报错退出 1，提示 `config directory is not an absolute path`，不再把配置和凭据写进当前目录（v0.18.0 在这种环境下会把它们写到运行目录里）。`auth login` 在读取令牌之前先做这两项检查。
+在无 HOME 的环境（精简容器、环境被剥离的 systemd/CI）中，读命令按未登录与默认值处理，写命令报错退出 1 并提示设置 HOME（Windows 为 USERPROFILE）或 `GC_CONFIG_DIR`；配置目录解析不会回退到当前目录。起作用的那个变量（没有设置 `GC_CONFIG_DIR` 时是 HOME，Windows 为 USERPROFILE；设置了 `GC_CONFIG_DIR` 时就是它）是相对路径、字面 `~` 时按同样方式处理：写命令报错退出 1，提示 `config directory is not an absolute path`，不再把配置和凭据写进当前目录（v0.18.0 在这种环境下会把它们写到当前目录里）。`auth login` 在读取令牌之前先做这两项检查。
 
 通用偏好配置写入同一配置目录下的：
 
@@ -126,7 +126,7 @@ gc-agent auth status  # 查看该账号状态；主 gc 命令仍用主账号
 ### auth status
 
 - 按统一优先级解析当前活动 token
-- 配置目录不可解析时，未登录的纯文本输出追加一行 stderr 提示（区分"环境坏"与"全新安装"）；`--json` 模式不输出该提示，改为在未登录或令牌无效时输出 `config_dir_unresolvable: true`（可解析或登录成功时不输出该字段）
+- 配置目录不可解析时，未登录的纯文本输出追加一行 stderr 提示（区分"环境坏"与"全新安装"）；`--json` 模式不输出该提示，改为在未登录或令牌校验没有通过时输出 `config_dir_unresolvable: true`（可解析或登录成功时不输出该字段）
 - 显示 token 来源：`GC_TOKEN`、`GITCODE_TOKEN` 或 `config`
 - token 失效或过期且来源为环境变量时，不再建议单纯 re-login（环境变量会继续覆盖新登录），改为向 stderr 输出与 `auth login` 同风格的可复制处理方案：方案 A 含完整登录步骤并停用环境变量定义，方案 B 更新环境变量的值；两条方案均以 `gc auth status` 验证收尾，方案 A 的验证在新开终端执行（仅文本输出模式；`--json` 模式不输出该指引，stdout 保持纯 JSON，退出码仍为 `4`）
 - token 来源为本地配置时，维持 "To re-authenticate, run: gc auth login" 提示不变
