@@ -717,7 +717,7 @@ gc repo contents delete docs/notes.md --message "remove notes" -R owner/repo --y
 - `--message`（必填）提交信息；`--branch` 指定提交分支。
 - `--yes`/`-y` 跳过确认（非 TTY 环境必须传 `--yes`）。
 - `--json` 输出 `path`、`action`、`commit` 字段。
-- 退出码：`0` 成功；`2` 参数错误；`3` 文件不存在；`4` 认证错误。
+- 退出码：`0` 成功；`1` 通用错误；`2` 参数错误；`3` 文件不存在；`4` 认证错误。
 
 ### repo pr-settings view - 查看 PR 门禁设置
 
