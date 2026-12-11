@@ -185,7 +185,10 @@ test("resolveNpmPrefix prefers recorded metadata and accepts either env spelling
   // Non-string metadata and missing metadata never throw.
   assert.strictEqual(resolveNpmPrefix({ prefix: 42 }, { NPM_CONFIG_PREFIX: "/env" }), "/env");
   assert.strictEqual(resolveNpmPrefix(null, {}), "");
-  assert.strictEqual(resolveNpmPrefix(undefined, undefined), "");
+  assert.strictEqual(resolveNpmPrefix(undefined, {}), "");
+  // An omitted env falls back to the ambient process env, which npm populates
+  // with a prefix while running its own scripts; only the type is guaranteed.
+  assert.strictEqual(typeof resolveNpmPrefix(undefined), "string");
 });
 
 test("healthCheckEnvironment injects the derived prefix but keeps credentials out", () => {
