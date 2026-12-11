@@ -2,13 +2,10 @@
 package switchcmd
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -196,39 +193,51 @@ func switchRun(opts *SwitchOptions) error {
 }
 
 // promptSwitch lists the stored accounts with the current one marked and
-// reads one selection, accepting either the number or the exact username.
+// returns one selection (issue 670). On a terminal the list is navigable
+// with the up/down arrows (Home/End, j/k and 1-9 also work), Enter
+// confirms and Esc or Ctrl-C cancels; anywhere else — a piped stdin, a
+// wrapper without a terminal descriptor, or a terminal whose raw mode
+// cannot be enabled — it keeps the historical numbered line prompt, which
+// accepts either the number or the exact username. The prompt block goes
+// to stderr so machine-readable stdout (e.g. --json) stays pure while the
+// selection remains visible.
 func promptSwitch(streams *iostreams.IOStreams, authCfg config.AuthConfig, hostname string, users []string) (string, error) {
 	current, _ := authCfg.ActiveUser(hostname)
-	cs := streams.ColorScheme()
 
-	// The prompt block goes to stderr so machine-readable stdout (e.g.
-	// --json) stays pure while the interactive selection stays visible.
-	fmt.Fprintf(streams.ErrOut, "? Switch account on %s:\n", hostname)
+	items := make([]cmdutil.SelectItem, len(users))
+	defaultIndex := 0
 	for i, name := range users {
-		marker := ""
+		items[i] = cmdutil.SelectItem{Value: name, Label: name}
 		if name == current {
-			marker = cs.Gray(" (current)")
-		}
-		fmt.Fprintf(streams.ErrOut, "  %d. %s%s\n", i+1, name, marker)
-	}
-	fmt.Fprintf(streams.ErrOut, "Choose an account [1-%d]: ", len(users))
-
-	line, err := bufio.NewReader(streams.In).ReadString('\n')
-	// Surface read errors even when partial input was received (#361
-	// lesson); a clean EOF with a trailing partial line is still a valid
-	// selection (no trailing newline).
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", cmdutil.NewUsageError(fmt.Sprintf("failed to read selection: %v", err))
-	}
-	choice := strings.TrimSpace(line)
-
-	if n, convErr := strconv.Atoi(choice); convErr == nil {
-		if n >= 1 && n <= len(users) {
-			return users[n-1], nil
+			items[i].Note = "current"
+			// The highlighted row starts on the account already in
+			// use: Enter alone is then a no-op confirmation rather
+			// than an accidental switch.
+			defaultIndex = i
 		}
 	}
-	if slices.Contains(users, choice) {
-		return choice, nil
+
+	username, err := cmdutil.Select(cmdutil.SelectOptions{
+		IO:           streams,
+		Prompt:       fmt.Sprintf("Switch account on %s", hostname),
+		Items:        items,
+		Default:      defaultIndex,
+		ChoicePrompt: fmt.Sprintf("Choose an account [1-%d]", len(users)),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, cmdutil.ErrSelectAborted):
+			// Esc/Ctrl-C is a deliberate cancellation, not a broken
+			// prompt: report it as cancelled and keep exit code 2 so
+			// scripts see the same "nothing was selected" outcome.
+			return "", cmdutil.NewUsageError("switch cancelled; pass a username (gc auth switch <username>) to skip the prompt")
+		case errors.Is(err, cmdutil.ErrSelectUnavailable):
+			// Closed/empty stdin: the same guidance the command gives
+			// when there is no TTY at all, instead of the generic
+			// "invalid selection" the numbered reader used to emit.
+			return "", cmdutil.NewUsageError("interactive switch requires a usable prompt (no TTY or --no-interactive); pass a username (gc auth switch <username>)")
+		}
+		return "", err
 	}
-	return "", cmdutil.NewUsageError(fmt.Sprintf("invalid selection %q; choose 1-%d or one of: %s", choice, len(users), strings.Join(users, ", ")))
+	return username, nil
 }
