@@ -325,6 +325,66 @@ npm 发布标签必须与版本类型一致：stable 发布到 `latest`，prerel
 
 npm 恢复清单 schema v2（`packages` 映射，每坐标一项 file + sha256，须列全量三坐标，已发布坐标幂等跳过）见 [release-process.md](../spec/delivery/release-process.md)。
 
+### npm 全局前缀解析与自更新校验（Issue 691）
+
+npm global 安装的前缀只可能来自两处：安装记录文件 `.gitcode-install.json` 的 `prefix` 字段，或进程环境变量 `npm_config_prefix`（大小写不敏感，`NPM_CONFIG_PREFIX` 等价）。二者都缺失时才回退到 npm 自身探测。**“前缀仅来自环境变量”的安装最容易在自更新后出错**：更新器以 `--ignore-scripts` 重装会清掉记录值，若健康检查子进程又拿不到环境变量，就只能按当前目录推断，把 global 安装误判为 `npm-local`，并把这个错误结论写入 24 小时发现缓存（`discovery-cache.json`），后续启动持续误报。
+
+解析优先级（实现见 `npm/lib/install-metadata.js#resolveNpmPrefix`）：
+
+1. `metadata.prefix`（`trim()` 后非空，记录值优先，避免环境变量临时改动覆盖真实安装位置）；
+2. 环境变量 `npm_config_prefix` / `NPM_CONFIG_PREFIX`（取值同样 `trim()`，任一拼写命中即可）；
+3. 两者都没有时不强行注入，交由 `npm prefix -g` / `npm root -g` 探测。
+
+安全边界：只有前缀会被注入健康检查子进程；registry、`//registry:_authToken`、代理凭据等仍由 `updaterEnvironment` 白名单剔除。`npm_config_prefix` 是本地路径而非凭据，因此允许单独转发。
+
+故障排查（症状：`gitcode doctor install --json` 显示 `distribution=npm-local`、`prefix` 为空，或全局入口被判定成项目内安装）：
+
+1. 确认环境变量确实存在于**运行 gitcode 的那个 shell**：
+
+    ```bash
+    # POSIX
+    printenv npm_config_prefix
+
+    # PowerShell
+    $env:npm_config_prefix
+    ```
+
+2. 检查安装记录文件，`prefix` 应等于实际前缀；文件缺失说明上一次 `--ignore-scripts` 重装清掉了记录，需要靠环境变量恢复：
+
+    ```bash
+    # Windows（把 <prefix> 换成 npm prefix -g 的输出）
+    type "<prefix>\node_modules\@gitcode-cli\cli\.gitcode-install.json"
+
+    # Linux/macOS
+    cat "<prefix>/lib/node_modules/@gitcode-cli/cli/.gitcode-install.json"
+    ```
+
+3. 清理发现缓存后重跑诊断，强制重新发现渠道与包根：
+
+    ```bash
+    # Windows
+    del "%LOCALAPPDATA%\gitcode-cli\discovery-cache.json"
+
+    # Linux/macOS
+    rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/gitcode-cli/discovery-cache.json"
+    ```
+
+    设置了 `GC_STATE_DIR` 时缓存位于 `$GC_STATE_DIR/discovery-cache.json`，删除对应文件即可。
+
+4. 重新触发一次更新检查（`gitcode update --check --json` 或 `gitcode update`），成功后会写回记录文件并主动清除发现缓存；随后重新执行 `gitcode doctor install --json`，确认 `prefix` 与环境变量一致。
+
+5. 若记录文件写回失败（目标是目录、只读或被占用），更新本身仍会完成且回滚保护保留，日志记为 `status=metadata-write-failed`；处理异常目标文件后重跑更新，或执行 `npm install -g --prefix <dir> <坐标>@latest` 重建记录。
+
+自更新后校验步骤（Issue 691 回归清单）：
+
+1. 版本一致：`gitcode version --json` 输出的 `version` 与目标版本相同，`gc version --json` 结果应一致；
+2. 渠道正确：`gitcode doctor install --json` 返回 `distribution=npm`、`global=true`、`prefix` 为预期前缀，且 `packageRoot` 指向 `<prefix>\node_modules\<包名>`（Windows）或 `<prefix>/lib/node_modules/<包名>`（Linux/macOS）；
+3. 记录完整：`.gitcode-install.json` 含 `schema`（值为 1）、`distribution`、`global`、`version`、`prefix`、`npm` 六个字段，且 `version` 已推进到新版本；
+4. 日志正常：`<state>/gitcode-cli/update.log` 最后一条为 `status=updated`；出现 `metadata-write-failed` 或 `state-write-failed` 时先处理目标路径/权限，再重跑更新；
+5. 缓存已清：更新成功后 `discovery-cache.json` 不再存在（下一次启动重新发现），若仍存在说明更新未走到验证后清理步骤。
+
+状态目录位置：Windows 为 `%LOCALAPPDATA%\gitcode-cli`，Linux/macOS 为 `${XDG_STATE_HOME:-~/.local/state}/gitcode-cli`，设置 `GC_STATE_DIR` 时直接使用该目录（该覆盖仅适合单渠道场景）。
+
 ### 发布命令参考
 
 ```bash

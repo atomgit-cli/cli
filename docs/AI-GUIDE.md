@@ -32,6 +32,8 @@ npx --yes --ignore-scripts --registry=https://registry.npmjs.org --@gitcode-cli:
 
 npm 安装默认每天在命令结束后后台检查 stable 更新，发现新版本会在下一次启动提示 `gitcode update`，不会自动安装；需要自动应用时由用户执行 `gitcode config set update.mode auto`。CI、非交互或可复现任务应设置 `GC_NO_UPDATE_CHECK=1`，或执行 `gitcode config set update.mode off`。更新器不调用 pip/Homebrew/apt/dnf，也不修改 PATH。
 
+若安装时前缀只由环境变量提供（`npm install -g --prefix <dir> ...`，或预设 `npm_config_prefix` / `NPM_CONFIG_PREFIX`），请保留该变量并让 AI 后续命令在同一 shell 中执行：自更新会以 `--ignore-scripts` 重装并清掉 `.gitcode-install.json`，CLI 需要从环境变量恢复全局前缀，否则可能把 global 安装误判为项目内安装并缓存 24 小时。更新完成后用 `gitcode version --json` 与 `gitcode doctor install --json` 核对版本、`distribution=npm`、`global=true` 和 `prefix`；仍异常时删除状态目录下的 `discovery-cache.json`（Windows `%LOCALAPPDATA%\gitcode-cli`，Linux/macOS `${XDG_STATE_HOME:-~/.local/state}/gitcode-cli`）后重新执行 `gitcode update --check --json`。完整排查与自更新校验清单见 `docs/PACKAGING.md`“npm 全局前缀解析与自更新校验”。
+
 **macOS (Homebrew):**
 
 ```bash

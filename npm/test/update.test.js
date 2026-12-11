@@ -6,6 +6,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const pkgName = require("../package.json").name;
+const pkgVersion = require("../package.json").version;
 const { spawnSync } = require("child_process");
 const {
   acquireLock,
@@ -17,7 +18,10 @@ const {
   exactInstallArgs,
   failureBackoffMs,
   globalWrapper,
+  healthCheckEnvironment,
+  installedPackageRoot,
   npmCommand,
+  performUpdate,
   permanentUpdateError,
   releaseLock,
   runUpdate,
@@ -871,6 +875,267 @@ test("updater child environment strips GitCode and npm credentials", () => {
     "AWS_SECRET_ACCESS_KEY", "npm_config_registry", "SAFE_VALUE",
   ]) {
     assert.strictEqual(env[key], undefined);
+  }
+});
+
+test("health check child environment keeps the npm prefix but still strips registry and credentials", () => {
+  const env = healthCheckEnvironment(
+    { prefix: "" },
+    {
+      PATH: "/bin",
+      NPM_CONFIG_PREFIX: "/env/prefix",
+      npm_config_registry: "https://untrusted.example",
+      NPM_TOKEN: "npm-secret",
+      NODE_AUTH_TOKEN: "node-secret",
+      GC_TOKEN: "gitcode-secret",
+      SAFE_VALUE: "value",
+    }
+  );
+  assert.strictEqual(env.GC_NO_UPDATE_CHECK, "1");
+  assert.strictEqual(env.PATH, "/bin");
+  // The env-selected global prefix survives so the fresh wrapper's
+  // rediscovery reaches that tree instead of recording npm-local (issue #691).
+  assert.strictEqual(env.npm_config_prefix, "/env/prefix");
+  // Registry and credentials stay stripped by the allowlist.
+  for (const key of [
+    "NPM_CONFIG_PREFIX", "npm_config_registry", "NPM_TOKEN", "NODE_AUTH_TOKEN",
+    "GC_TOKEN", "SAFE_VALUE",
+  ]) {
+    assert.strictEqual(env[key], undefined, `${key} must not reach the health check child`);
+  }
+  // The recorded prefix wins over a conflicting inherited value.
+  assert.strictEqual(
+    healthCheckEnvironment({ prefix: "/recorded/prefix" }, { NPM_CONFIG_PREFIX: "/env/prefix" }).npm_config_prefix,
+    "/recorded/prefix"
+  );
+  // No prefix anywhere: nothing is injected.
+  assert.ok(!("npm_config_prefix" in healthCheckEnvironment({}, { PATH: "/bin" })));
+});
+
+test("an env-prefixed global self-update records npm metadata and drops the stale discovery cache", { timeout: 30000 }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-env-prefix-update-"));
+  const stateDir = path.join(dir, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+  // A stale discovery cache recorded for an env-prefixed global install would
+  // keep reporting npm-local for up to 24h after the repair.
+  const cachePath = path.join(stateDir, "discovery-cache.json");
+  fs.writeFileSync(cachePath, JSON.stringify({
+    packageRoot: dir,
+    version: pkgVersion,
+    discoveredAt: Date.now(),
+    discovered: { schema: 1, distribution: "npm-local", global: false, version: pkgVersion, prefix: "", npm: "" },
+  }));
+  const metadata = { global: true, distribution: "npm", prefix: dir, npm: "" };
+  const packageRoot = installedPackageRoot(metadata);
+  fs.mkdirSync(path.join(packageRoot, "bin"), { recursive: true });
+  const prefixSeen = path.join(dir, "prefix-seen.txt");
+  // The fresh wrapper records the prefix it was launched with; without it the
+  // health check child would rediscover the default global tree and record
+  // this env-prefixed install as npm-local.
+  fs.writeFileSync(path.join(packageRoot, "bin", "gc.js"), [
+    'const fs = require("fs");',
+    `fs.writeFileSync(${JSON.stringify(prefixSeen)}, String(process.env.npm_config_prefix || ""));`,
+    'process.stdout.write(JSON.stringify({ version: "9.9.9" }) + "\\n");',
+    "",
+  ].join("\n"));
+  const stub = path.join(dir, "npm-cli.js");
+  fs.writeFileSync(stub, [
+    "const args = process.argv.slice(2);",
+    'if (args.includes("view")) { process.stdout.write(\'"9.9.9"\\n\'); process.exit(0); }',
+    "process.exit(0);",
+    "",
+  ].join("\n"));
+  metadata.npm = stub;
+
+  const previousStateDir = process.env.GC_STATE_DIR;
+  const previousPrefix = process.env.NPM_CONFIG_PREFIX;
+  process.env.GC_STATE_DIR = stateDir;
+  process.env.NPM_CONFIG_PREFIX = dir;
+  try {
+    const result = performUpdate({ metadata });
+    assert.strictEqual(result.status, "updated");
+    // The health check child saw the env-selected prefix.
+    assert.strictEqual(fs.readFileSync(prefixSeen, "utf8"), dir);
+
+    // The verified install is written back into the new copy...
+    const recorded = JSON.parse(fs.readFileSync(path.join(packageRoot, ".gitcode-install.json"), "utf8"));
+    assert.strictEqual(recorded.distribution, "npm");
+    assert.strictEqual(recorded.global, true);
+    assert.strictEqual(recorded.version, "9.9.9");
+    assert.strictEqual(recorded.prefix, dir);
+    assert.strictEqual(recorded.npm, stub);
+
+    // ...and the stale npm-local discovery cache is gone.
+    assert.strictEqual(fs.existsSync(cachePath), false);
+
+    // A later launch reads that metadata (no rediscovery) and is not rejected
+    // with "automatic update requires a global npm install".
+    fs.writeFileSync(stub, [
+      "const args = process.argv.slice(2);",
+      `if (args.includes("view")) { process.stdout.write(${JSON.stringify(`"${pkgVersion}"\n`)}); process.exit(0); }`,
+      "process.exit(0);",
+      "",
+    ].join("\n"));
+    const follow = performUpdate({ packageRoot });
+    assert.strictEqual(follow.status, "current");
+  } finally {
+    if (previousStateDir === undefined) delete process.env.GC_STATE_DIR;
+    else process.env.GC_STATE_DIR = previousStateDir;
+    if (previousPrefix === undefined) delete process.env.NPM_CONFIG_PREFIX;
+    else process.env.NPM_CONFIG_PREFIX = previousPrefix;
+  }
+});
+
+test("installedPackageRoot and globalWrapper follow each platform's npm layout", () => {
+  const winPrefix = "C:\\Users\\u\\AppData\\Roaming\\npm";
+  const winRoot = installedPackageRoot({ prefix: winPrefix }, true);
+  assert.strictEqual(winRoot, path.win32.join(winPrefix, "node_modules", ...pkgName.split("/")));
+  assert.ok(winRoot.startsWith(`${winPrefix}\\node_modules\\`));
+  assert.ok(!winRoot.includes("\\lib\\"), "Windows installs packages directly under node_modules");
+  assert.strictEqual(globalWrapper({ prefix: winPrefix }, true), `${winRoot}\\bin\\gc.js`);
+
+  const posixPrefix = "/usr/local";
+  const posixRoot = installedPackageRoot({ prefix: posixPrefix }, false);
+  assert.strictEqual(posixRoot, path.posix.join(posixPrefix, "lib", "node_modules", ...pkgName.split("/")));
+  assert.ok(posixRoot.startsWith("/usr/local/lib/node_modules/"));
+  assert.strictEqual(globalWrapper({ prefix: posixPrefix }, false), `${posixRoot}/bin/gc.js`);
+
+  // Callers that omit the platform flag keep the host layout, so production
+  // health checks still spawn the wrapper npm actually installed.
+  const hostRoot = process.platform === "win32"
+    ? path.join("/x", "node_modules", ...pkgName.split("/"))
+    : path.join("/x", "lib", "node_modules", ...pkgName.split("/"));
+  assert.strictEqual(installedPackageRoot({ prefix: "/x" }), hostRoot);
+  assert.strictEqual(globalWrapper({ prefix: "/x" }), path.join(hostRoot, "bin", "gc.js"));
+});
+
+test("a failed metadata write-back still completes the update and clears the discovery cache", { timeout: 30000 }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-metadata-write-fail-"));
+  const state = path.join(dir, "state");
+  fs.mkdirSync(state, { recursive: true });
+  const cachePath = path.join(state, "discovery-cache.json");
+  fs.writeFileSync(cachePath, JSON.stringify({
+    packageRoot: dir,
+    version: pkgVersion,
+    discoveredAt: Date.now(),
+    discovered: { schema: 1, distribution: "npm-local", global: false, version: pkgVersion, prefix: "", npm: "" },
+  }));
+
+  const metadata = { global: true, distribution: "npm", prefix: dir, npm: "" };
+  const packageRoot = installedPackageRoot(metadata);
+  fs.mkdirSync(path.join(packageRoot, "bin"), { recursive: true });
+  // A directory occupying the metadata path makes writeInstallMetadata
+  // refuse the non-regular target. A root-owned prefix behaves the same way
+  // for an unprivileged updater; the verified update must still succeed.
+  fs.mkdirSync(path.join(packageRoot, ".gitcode-install.json"));
+  fs.writeFileSync(path.join(packageRoot, "bin", "gc.js"), [
+    'process.stdout.write(JSON.stringify({ version: "9.9.9" }) + "\\n");',
+    "",
+  ].join("\n"));
+
+  const stub = path.join(dir, "npm-cli.js");
+  fs.writeFileSync(stub, [
+    "const args = process.argv.slice(2);",
+    'if (args.includes("view")) { process.stdout.write(\'"9.9.9"\\n\'); process.exit(0); }',
+    "process.exit(0);",
+    "",
+  ].join("\n"));
+  metadata.npm = stub;
+
+  const previousStateDir = process.env.GC_STATE_DIR;
+  process.env.GC_STATE_DIR = state;
+  try {
+    const result = performUpdate({ metadata });
+    assert.strictEqual(result.status, "updated");
+    assert.strictEqual(result.latest, "9.9.9");
+    // The unwritable target is left untouched rather than replaced.
+    assert.strictEqual(fs.statSync(path.join(packageRoot, ".gitcode-install.json")).isDirectory(), true);
+    // The stale channel decision is dropped regardless of the write failure,
+    // so the next launch rediscovers the env-selected prefix.
+    assert.strictEqual(fs.existsSync(cachePath), false);
+    const log = fs.readFileSync(path.join(state, "update.log"), "utf8");
+    assert.match(log, /channel=npm status=metadata-write-failed/);
+    assert.match(log, /refusing non-regular install metadata target/);
+  } finally {
+    if (previousStateDir === undefined) delete process.env.GC_STATE_DIR;
+    else process.env.GC_STATE_DIR = previousStateDir;
+  }
+});
+
+test("consecutive self-updates advance the recorded version and clear the cache each time", { timeout: 60000 }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-multi-self-update-"));
+  const state = path.join(dir, "state");
+  fs.mkdirSync(state, { recursive: true });
+  const cachePath = path.join(state, "discovery-cache.json");
+  const latestFile = path.join(dir, "latest");
+  const installedFile = path.join(dir, "installed");
+  fs.writeFileSync(latestFile, "9.9.9\n");
+
+  const metadata = { global: true, distribution: "npm", prefix: dir, npm: "" };
+  const packageRoot = installedPackageRoot(metadata);
+  fs.mkdirSync(path.join(packageRoot, "bin"), { recursive: true });
+  // The wrapper reports whatever the stubbed npm install last wrote, so the
+  // health check sees the version the update claimed to install.
+  fs.writeFileSync(path.join(packageRoot, "bin", "gc.js"), [
+    'const fs = require("fs");',
+    `const version = fs.readFileSync(${JSON.stringify(installedFile)}, "utf8").trim();`,
+    'process.stdout.write(JSON.stringify({ version }) + "\\n");',
+    "",
+  ].join("\n"));
+
+  const stub = path.join(dir, "npm-cli.js");
+  fs.writeFileSync(stub, [
+    'const fs = require("fs");',
+    "const args = process.argv.slice(2);",
+    `const coordinate = ${JSON.stringify(`${pkgName}@`)};`,
+    'if (args.includes("view")) {',
+    `  process.stdout.write(JSON.stringify(fs.readFileSync(${JSON.stringify(latestFile)}, "utf8").trim()) + "\\n");`,
+    "  process.exit(0);",
+    "}",
+    "const target = args.find((arg) => arg.startsWith(coordinate));",
+    'if (args.includes("install") && target) {',
+    `  fs.writeFileSync(${JSON.stringify(installedFile)}, target.slice(coordinate.length));`,
+    "}",
+    "process.exit(0);",
+    "",
+  ].join("\n"));
+  metadata.npm = stub;
+
+  const seedCache = () => fs.writeFileSync(cachePath, JSON.stringify({
+    packageRoot: dir,
+    version: pkgVersion,
+    discoveredAt: Date.now(),
+    discovered: { schema: 1, distribution: "npm-local", global: false, version: pkgVersion, prefix: "", npm: "" },
+  }));
+
+  const previousStateDir = process.env.GC_STATE_DIR;
+  process.env.GC_STATE_DIR = state;
+  try {
+    seedCache();
+    const first = performUpdate({ metadata });
+    assert.strictEqual(first.status, "updated");
+    let recorded = JSON.parse(fs.readFileSync(path.join(packageRoot, ".gitcode-install.json"), "utf8"));
+    assert.strictEqual(recorded.version, "9.9.9");
+    assert.strictEqual(recorded.prefix, dir);
+    assert.strictEqual(fs.existsSync(cachePath), false);
+
+    // The second update starts from the metadata the first one wrote: the
+    // recorded prefix is reused and the version advances again.
+    fs.writeFileSync(latestFile, "9.9.10\n");
+    seedCache();
+    const second = performUpdate({ packageRoot });
+    assert.strictEqual(second.status, "updated");
+    assert.strictEqual(second.latest, "9.9.10");
+    recorded = JSON.parse(fs.readFileSync(path.join(packageRoot, ".gitcode-install.json"), "utf8"));
+    assert.strictEqual(recorded.version, "9.9.10");
+    assert.strictEqual(recorded.distribution, "npm");
+    assert.strictEqual(recorded.global, true);
+    assert.strictEqual(recorded.prefix, dir);
+    assert.strictEqual(recorded.npm, stub);
+    assert.strictEqual(fs.existsSync(cachePath), false);
+  } finally {
+    if (previousStateDir === undefined) delete process.env.GC_STATE_DIR;
+    else process.env.GC_STATE_DIR = previousStateDir;
   }
 });
 
