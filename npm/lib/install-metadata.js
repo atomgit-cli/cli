@@ -278,6 +278,30 @@ function discoverGlobalInstall(packageRoot, options = {}) {
   };
 }
 
+// npm reads its global prefix from npm_config_prefix when the user did not
+// pass --prefix. npm treats the variable name case-insensitively, so the
+// shell form NPM_CONFIG_PREFIX and the lowercase form both reach the child
+// the same way; the lookup below accepts either spelling for tests and for
+// shells that export the uppercase form.
+//
+// The updater's health check runs the freshly installed wrapper, whose first
+// launch rediscovers the install channel. Without the prefix it asks npm for
+// the default global root, sees the package outside that tree, and records
+// an env-prefixed global install as npm-local (issue #691). Only the prefix
+// is resolved here: the updater allowlist still strips registry and
+// credential variables. A recorded prefix wins because it names the tree the
+// exact install just populated; an inherited value only fills in when no
+// prefix was recorded.
+const PREFIX_ENV_KEY = /^npm_config_prefix$/i;
+
+function resolveNpmPrefix(metadata, env = process.env) {
+  const recorded = metadata && typeof metadata.prefix === "string" ? metadata.prefix.trim() : "";
+  if (recorded) return recorded;
+  const key = Object.keys(env || {}).find((name) => PREFIX_ENV_KEY.test(name));
+  const inherited = key ? String(env[key] || "").trim() : "";
+  return inherited;
+}
+
 const DISCOVERY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 function discoveryCachePath(env = process.env, platform = process.platform) {
@@ -310,6 +334,19 @@ function writeDiscoveryCache(packageRoot, version, discovered, env, platform) {
   } catch {
     // The cache is an optimization for read-only package roots; failure
     // simply means discovery runs again.
+  }
+}
+
+// Drops the discovery cache so a later launch cannot reuse a stale channel
+// decision. The updater calls this after a verified install: a health check
+// that ran with a stripped environment may have recorded npm-local for an
+// env-prefixed global install (issue #691), and the cached decision would
+// outlive the repair by up to its 24h TTL.
+function clearDiscoveryCache(env = process.env, platform = process.platform) {
+  try {
+    fs.unlinkSync(discoveryCachePath(env, platform));
+  } catch {
+    // A missing or unwritable cache only costs one rediscovery.
   }
 }
 
@@ -347,6 +384,7 @@ function stateDir(env = process.env, platform = process.platform) {
 
 module.exports = {
   METADATA_FILE,
+  clearDiscoveryCache,
   commandCandidates,
   discoverGlobalInstall,
   ensureInstallMetadata,
@@ -358,6 +396,7 @@ module.exports = {
   pathEntries,
   windowsExecutableExtensions,
   readInstallMetadata,
+  resolveNpmPrefix,
   stateDir,
   writeInstallMetadata,
 };

@@ -8,7 +8,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 const pkg = require("../package.json");
-const { npmInvocation, readInstallMetadata, stateDir } = require("./install-metadata");
+const { clearDiscoveryCache, npmInvocation, readInstallMetadata, resolveNpmPrefix, stateDir, writeInstallMetadata } = require("./install-metadata");
 
 // The npm coordinate this copy runs under. Derived from package.json so the
 // same wrapper ships under parallel coordinates (atomgit-cli,
@@ -92,6 +92,23 @@ function updaterEnvironment(env = process.env) {
   for (const [key, value] of Object.entries(env)) {
     if (UPDATE_ENV_ALLOWLIST.has(key.toUpperCase())) clean[key] = value;
   }
+  return clean;
+}
+
+// npm reads its global prefix from npm_config_prefix/NPM_CONFIG_PREFIX when
+// the user did not pass --prefix. The health check runs the freshly installed
+// wrapper, whose first launch rediscovers the install channel; without the
+// prefix it asks npm for the default global root, sees the package outside
+// that tree, and records an env-prefixed global install as npm-local
+// (issue #691). Only the prefix is kept: registry and credential variables
+// stay stripped by the allowlist above. The recorded prefix wins because that
+// is the tree the exact install just populated; an inherited value only
+// fills in when no prefix was recorded. The derivation itself lives in
+// install-metadata so diagnostics and tests share one definition.
+function healthCheckEnvironment(metadata, env = process.env) {
+  const clean = updaterEnvironment(env);
+  const prefix = resolveNpmPrefix(metadata, env);
+  if (prefix) clean.npm_config_prefix = prefix;
   return clean;
 }
 
@@ -311,11 +328,22 @@ function checkLatest(metadata) {
   throw lastError;
 }
 
-function globalWrapper(metadata) {
-  const modules = process.platform === "win32"
-    ? path.join(metadata.prefix, "node_modules")
-    : path.join(metadata.prefix, "lib", "node_modules");
-  return path.join(modules, ...PACKAGE.split("/"), "bin", "gc.js");
+// The npm global layout differs by platform: Windows installs the package
+// directly under <prefix>\node_modules, POSIX under
+// <prefix>/lib/node_modules. `isWin` is a parameter (defaulting to the host)
+// so unit tests can assert both layouts on any machine and the diagnostics
+// stay identical to what the health check spawns (issue #691).
+function installedPackageRoot(metadata, isWin = process.platform === "win32") {
+  const pathAPI = isWin ? path.win32 : path.posix;
+  const modules = isWin
+    ? pathAPI.join(metadata.prefix, "node_modules")
+    : pathAPI.join(metadata.prefix, "lib", "node_modules");
+  return pathAPI.join(modules, ...PACKAGE.split("/"));
+}
+
+function globalWrapper(metadata, isWin = process.platform === "win32") {
+  const pathAPI = isWin ? path.win32 : path.posix;
+  return pathAPI.join(installedPackageRoot(metadata, isWin), "bin", "gc.js");
 }
 
 function healthCheck(metadata, expectedVersion) {
@@ -327,7 +355,7 @@ function healthCheck(metadata, expectedVersion) {
     // 10s turned that into false-negative rollbacks on slow machines.
     timeout: 30000,
     windowsHide: true,
-    env: updaterEnvironment(),
+    env: healthCheckEnvironment(metadata),
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(commandFailureDetail(result, "updated CLI health check failed"));
@@ -335,6 +363,35 @@ function healthCheck(metadata, expectedVersion) {
   if (compareVersions(version, expectedVersion) !== 0) {
     throw new Error(`updated CLI reported ${version}, expected ${expectedVersion}`);
   }
+}
+
+// The exact install runs with --ignore-scripts, which wipes the tarball's
+// install manifest. The health check normally rediscovers the same global
+// install and records it, but a stripped child environment (or a stale
+// discovery cache) can leave npm-local behind for 24h. Record the confirmed
+// install into the new copy and drop the cache so both "doctor install" and
+// the next "gitcode update" see a global npm install (issue #691).
+function recordInstalledMetadata(metadata, version) {
+  let npmPath = metadata.npm || "";
+  try {
+    npmPath = npmCommand(metadata).metadataPath || npmPath;
+  } catch {
+    // The install above already proved npm runs; keep the recorded runtime.
+  }
+  try {
+    writeInstallMetadata(installedPackageRoot(metadata), {
+      distribution: "npm",
+      global: true,
+      version,
+      prefix: metadata.prefix,
+      npm: npmPath,
+    });
+  } catch (error) {
+    // A root-owned prefix can be read-only for the updating user; the
+    // wrapper then rediscovers on its first launch.
+    appendLog(`package=${PACKAGE} channel=npm status=metadata-write-failed detail="${summarizeError(error)}"`, process.env);
+  }
+  clearDiscoveryCache();
 }
 
 function installExact(metadata, version) {
@@ -512,11 +569,13 @@ function performUpdate(options = {}) {
   try {
     installExact(metadata, latest);
     healthCheck(metadata, latest);
+    recordInstalledMetadata(metadata, latest);
     return resultObject("updated", latest, `Updated GitCode CLI ${pkg.version} -> ${latest}.`);
   } catch (error) {
     try {
       installExact(metadata, pkg.version);
       healthCheck(metadata, pkg.version);
+      recordInstalledMetadata(metadata, pkg.version);
       const restored = new Error(`${error.message}; restored ${pkg.version}`);
       // Explicit marker: a rollback failure whose text happens to contain
       // "restored" must not be mistaken for a successful restore.
@@ -688,6 +747,8 @@ module.exports = {
   exactInstallArgs,
   failureBackoffMs,
   globalWrapper,
+  healthCheckEnvironment,
+  installedPackageRoot,
   npmCommand,
   performUpdate,
   permanentUpdateError,
