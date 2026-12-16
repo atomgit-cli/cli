@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -310,16 +311,71 @@ func TestClearSelectBlockErasesEveryLine(t *testing.T) {
 	}
 }
 
-func TestSelectWidthHonoursColumns(t *testing.T) {
+// The width comes from the terminal when it reports one, so the list is
+// truncated to the real console width. A descriptor without a terminal
+// (a null device, a pipe, a file) has nothing to report and falls back to
+// COLUMNS, then to the default.
+func TestSelectWidthFallsBackToColumnsWithoutTerminal(t *testing.T) {
+	null, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer null.Close()
+	fd := int(null.Fd())
+
 	t.Setenv("COLUMNS", "42")
-	if width := selectWidth(); width != 42 {
-		t.Fatalf("selectWidth() = %d, want 42", width)
+	if width := selectWidth(fd); width != 42 {
+		t.Fatalf("selectWidth(%s) = %d, want 42", os.DevNull, width)
 	}
 	// Below the usable minimum, or not a number: keep the default.
 	for _, raw := range []string{"5", "abc", "", "-3"} {
 		t.Setenv("COLUMNS", raw)
-		if width := selectWidth(); width != selectDefaultWidth {
+		if width := selectWidth(fd); width != selectDefaultWidth {
 			t.Fatalf("selectWidth(COLUMNS=%q) = %d, want %d", raw, width, selectDefaultWidth)
 		}
+	}
+}
+
+// An invalid descriptor and an unset COLUMNS still yield a usable width.
+func TestSelectWidthDefaultsOnClosedDescriptor(t *testing.T) {
+	if width := selectWidth(-1); width != selectDefaultWidth {
+		t.Fatalf("selectWidth(-1) = %d, want %d", width, selectDefaultWidth)
+	}
+}
+
+// The frame is drawn on ErrOut, so its descriptor is the one to measure;
+// an in-memory stream (tests) falls back to the input descriptor.
+func TestSelectOutputFDPrefersErrOut(t *testing.T) {
+	io, _, _, _ := iostreams.Test()
+	if got := selectOutputFD(io, 7); got != 7 {
+		t.Fatalf("selectOutputFD(buffer) = %d, want fallback 7", got)
+	}
+	io.ErrOut = os.Stderr
+	if got := selectOutputFD(io, 7); got != int(os.Stderr.Fd()) {
+		t.Fatalf("selectOutputFD(os.Stderr) = %d, want %d", got, int(os.Stderr.Fd()))
+	}
+}
+
+// A pipe is never a legacy console: only a real Windows console handle
+// without VT processing is. TERM=dumb is honoured on every platform.
+func TestSelectDumbTerminalDetection(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if selectLegacyConsole(int(reader.Fd())) {
+		t.Fatal("selectLegacyConsole(pipe) = true, want false")
+	}
+
+	io, _, _, _ := iostreams.Test()
+	t.Setenv("TERM", "xterm")
+	if selectDumbTerminal(io, int(reader.Fd())) {
+		t.Fatal("selectDumbTerminal(pipe) = true, want false")
+	}
+	t.Setenv("TERM", "dumb")
+	if !selectDumbTerminal(io, int(reader.Fd())) {
+		t.Fatal("selectDumbTerminal(TERM=dumb) = false, want true")
 	}
 }

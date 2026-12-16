@@ -349,7 +349,7 @@ gc auth switch second-account --json
 - 每个主机同一时刻只有一个活动账号（`active_user`），所有认证命令使用该账号的 token；`auth switch` 在本地改写 `auth.json` 的 `active_user`，不调用 API。切换后 `gc auth status` 显示新账号。切换是作用域内的操作：在非默认主机上切换只改变该主机的活动账号，不改变默认主机（后续裸命令的目标主机不变——与 `auth login` 的"登录即提升默认主机"语义不同）。
 - 未传 `--hostname` 时按默认主机解析（`GC_HOST` > 上次登录主机 > gitcode.com，与 `auth login` 相同）。
 - 交互模式列出该主机已登录账号（`<序号>. <用户名>`，当前账号带 `(current)` 标记），输入序号或用户名均可（序号优先：账号名恰为数字时按序号解析）；非交互环境（无 TTY 或 `--no-interactive`）未传用户名时返回退出码 `2`。
-- TTY 下的交互选择是一份就地重绘的列表：`↑`/`↓` 移动高亮（`Home`/`End`、`j`/`k`、`1`-`9` 亦可用），高亮默认停在当前账号，`Enter` 确认，`Esc` 或 `Ctrl-C` 取消（退出码 `2`，提示 `switch cancelled`）。下面几种情况退回上面的编号输入形态，脚本行为不变：stdin 不是终端（管道、无终端描述符的 wrapper）、终端拒绝进入原始模式（如 `TERM=dumb`）、stdin 已关闭或读到空行（此时提示改用 `gc auth switch <username>`）。
+- TTY 下的交互选择是一份就地重绘的列表：`↑`/`↓` 移动高亮（`Home`/`End`、`j`/`k`、`1`-`9` 亦可用），高亮默认停在当前账号，`Enter` 确认，`Esc` 或 `Ctrl-C` 取消（退出码 `2`，提示 `switch cancelled`）。下面几种情况退回上面的编号输入形态，脚本行为不变：stdin 不是终端（管道、无终端描述符的 wrapper）、终端无法渲染就地重绘所需的 VT 转义序列（`TERM=dumb`、未开启 VT 处理的 Windows 传统控制台）、终端拒绝进入原始模式、stdin 已关闭或读到空行（此时提示改用 `gc auth switch <username>`）。列表按终端实际宽度截断（取不到时回退 `COLUMNS`，再回退 80 列），窄终端下不会因换行错位。
 - 退出码：`0` 切换成功；`1` 非法主机名、登录状态损坏（如账号名含控制字符）、`auth.json` 无法读取或不是合法 JSON（提示文件损坏）、写入失败、**配置目录不可解析（环境检查先于预检——与 logout 同口径）**；`2` 非交互缺用户名、无效选择、取消选择（`Esc`/`Ctrl-C`）、选择时 stdin 已关闭、超参数；`3` 目标账号未存储（消息列出可用账号）或主机无任何已存储账号（提示 `gc auth login`）——可解析环境下主机无账号时先返回 `3`，与是否传用户名、是否 TTY 无关。
 - `--json` 输出 `{"hostname":..., "active_user":...}`（字段序 hostname → active_user）。
 - 环境变量 token（`GC_TOKEN` / `GITCODE_TOKEN`）仍优先于已切换账号（该优先级指默认主机 gitcode.com；自定义主机读取本地登录态、不受通用环境变量影响，见 docs/AUTH.md 主机传播语义）——默认主机上切换且环境变量已设置时，stderr 输出一行提示（`--json` 模式不输出该提示，保持纯 JSON）；跨配置目录的并行账号用 `GC_CONFIG_DIR`（见 docs/AUTH.md 一机多账号小节）。

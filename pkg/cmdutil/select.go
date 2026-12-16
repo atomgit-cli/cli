@@ -92,9 +92,10 @@ const (
 // On a terminal it draws an in-place list driven by the up/down arrows
 // (Home/End, j/k and 1-9 digits also work), confirming with Enter and
 // cancelling with Esc or Ctrl-C. Everywhere else — a piped stdin, a
-// wrapper without a terminal file descriptor, or a terminal whose raw
-// mode cannot be enabled — it degrades to the numbered line prompt this
-// repository used before the selector existed (issue 670).
+// wrapper without a terminal file descriptor, a terminal whose raw mode
+// cannot be enabled, or a terminal that cannot interpret the VT sequences
+// the in-place redraw is made of — it degrades to the numbered line prompt
+// this repository used before the selector existed (issue 670).
 func Select(opts SelectOptions) (string, error) {
 	if opts.IO == nil {
 		return "", NewUsageError("selection requires an IOStreams instance")
@@ -105,10 +106,34 @@ func Select(opts SelectOptions) (string, error) {
 
 	state := &selectState{items: opts.Items, cursor: clampSelectIndex(opts.Default, len(opts.Items))}
 
-	if fd, ok := selectTerminalFD(opts.IO); ok {
-		return selectInteractive(opts, state, fd)
+	fd, ok := selectTerminalFD(opts.IO)
+	if !ok || selectDumbTerminal(opts.IO, fd) {
+		return selectNumbered(opts, state)
 	}
-	return selectNumbered(opts, state)
+	return selectInteractive(opts, state, fd)
+}
+
+// selectOutputFD returns the descriptor of the stream the list is drawn
+// on, falling back to the input descriptor when that stream is not a file
+// (tests, in-memory buffers). The width and the VT capability must be read
+// from the terminal that actually renders the frame, not from stdin.
+func selectOutputFD(streams *iostreams.IOStreams, fallback int) int {
+	if file, ok := streams.ErrOut.(*os.File); ok && file != nil {
+		return int(file.Fd())
+	}
+	return fallback
+}
+
+// selectDumbTerminal reports whether the terminal cannot interpret the VT
+// escape sequences the in-place redraw relies on: a TERM=dumb session has
+// no escape support at all, and a legacy Windows console prints them as
+// literal text even though raw mode succeeds. Such terminals keep the
+// numbered prompt instead of a garbled list.
+func selectDumbTerminal(streams *iostreams.IOStreams, fd int) bool {
+	if os.Getenv("TERM") == "dumb" {
+		return true
+	}
+	return selectLegacyConsole(selectOutputFD(streams, fd))
 }
 
 // selectState is the mutable cursor of one selection session.
@@ -148,7 +173,7 @@ func selectInteractive(opts SelectOptions, state *selectState, fd int) (string, 
 
 	out := opts.IO.ErrOut
 	colors := opts.IO.ColorScheme()
-	width := selectWidth()
+	width := selectWidth(selectOutputFD(opts.IO, fd))
 	lines := selectBlockLines(opts)
 
 	fmt.Fprint(out, renderSelectBlock(opts, state, colors, width))
@@ -443,16 +468,25 @@ func wrapSelectIndex(index, size int) int {
 	return index
 }
 
-// selectWidth returns the truncation width, honouring COLUMNS so the
-// selector fits narrow terminals.
-func selectWidth() int {
-	width := selectDefaultWidth
-	if raw := os.Getenv("COLUMNS"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= selectMinWidth {
-			width = n
+// selectWidth returns the truncation width for the list. It prefers the
+// real terminal size reported for fd — the descriptor the frame is drawn
+// on — so a console narrower than the default never wraps a truncated row
+// onto a second physical line, which would desynchronize the fixed-line
+// cursor arithmetic of redrawSelectBlock and clearSelectBlock. When fd is
+// not a terminal (a pipe, a file, a closed descriptor) it honours COLUMNS,
+// then falls back to the default.
+func selectWidth(fd int) int {
+	if fd >= 0 {
+		if width, _, err := term.GetSize(fd); err == nil && width >= selectMinWidth {
+			return width
 		}
 	}
-	return width
+	if raw := os.Getenv("COLUMNS"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= selectMinWidth {
+			return n
+		}
+	}
+	return selectDefaultWidth
 }
 
 // sanitizeSelectText strips control characters so a corrupted config
