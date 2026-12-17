@@ -6,10 +6,10 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { UPDATE_HELP, main, parseArgs } = require("../lib/update-helper");
 const { performUpdate } = require("../lib/update");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 test("update parseArgs accepts help and CLI-consistency flags", () => {
   assert.deepStrictEqual(parseArgs([]), { background: false, checkOnly: false, json: false, help: false });
@@ -95,7 +95,7 @@ test("performUpdate points npm-local installs at the global switch", () => {
 });
 
 test("performUpdate keeps the generic refusal when no metadata exists", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-no-metadata-"));
+  const root = makeTempDir("gc-no-metadata-");
   assert.throws(
     () => performUpdate({ packageRoot: root }),
     /automatic update is available only for a global npm installation/

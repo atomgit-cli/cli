@@ -18,6 +18,7 @@ const {
   rollbackTransaction, sweepTransactionLeftovers, validateWindowsPathDirectory, windowsPathGuidance,
   windowsPathShadowing,
 } = require("../lib/install");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 test("copied update helper gets the npm coordinate injected and loads standalone", () => {
   const helperSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "bootstrap-update-helper.js"), "utf8");
@@ -27,7 +28,7 @@ test("copied update helper gets the npm coordinate injected and loads standalone
     assert.ok(rendered.includes(`const PACKAGE = ${JSON.stringify(name)};`), `${name}: literal coordinate expected`);
     // The copy runs from the bin directory: loading it must not throw and
     // must expose the injected coordinate through its behavior.
-    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-helper-copy-"));
+    const dir = makeTempDir("gc-helper-copy-");
     const copy = path.join(dir, "gitcode-update-helper.js");
     fs.writeFileSync(copy, rendered, { mode: 0o755 });
     const helper = require(copy);
@@ -50,11 +51,11 @@ test("chooseGlobalBinDir fallback explains the failure and the --target-dir esca
     t.skip("posix fallback path only");
     return;
   }
-  const home = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-home-notdir-"));
+  const home = makeTempDir("gc-home-notdir-");
   fs.writeFileSync(path.join(home, ".local"), "regular file");
   // Inject candidates so the test does not depend on /usr/local/bin
   // writability (CI runners can write it, which would bypass the fallback).
-  const unwritable = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-nowrite-"));
+  const unwritable = makeTempDir("gc-nowrite-");
   fs.chmodSync(unwritable, 0o555);
   try {
     assert.throws(
@@ -69,7 +70,7 @@ test("chooseGlobalBinDir fallback explains the failure and the --target-dir esca
 });
 
 test("ensureUsableInstallDir reports an unwritable target dir with guidance", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-dir-unusable-"));
+  const root = makeTempDir("gc-dir-unusable-");
   if (process.platform === "win32") {
     t.skip("chmod read-only bits are advisory on Windows");
     return;
@@ -89,7 +90,7 @@ test("ensureUsableInstallDir reports an unwritable target dir with guidance", (t
 });
 
 test("ensureUsableInstallDir rejects a path occupied by a regular file with guidance", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-dir-notdir-"));
+  const root = makeTempDir("gc-dir-notdir-");
   const target = path.join(root, "occupied");
   fs.writeFileSync(target, "file");
   assert.throws(
@@ -100,7 +101,7 @@ test("ensureUsableInstallDir rejects a path occupied by a regular file with guid
 });
 
 test("ensureUsableInstallDir accepts and creates a writable target dir", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-dir-ok-"));
+  const root = makeTempDir("gc-dir-ok-");
   const dir = path.join(root, "nested", "bin");
   ensureUsableInstallDir(dir);
   assert.strictEqual(fs.statSync(dir).isDirectory(), true);
@@ -119,7 +120,7 @@ test("formatErrorChain renders nested AggregateError causes with their errno", (
 });
 
 test("install explains that a directory occupies the target and points to --target-dir", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-dir-target-"));
+  const root = makeTempDir("gc-install-dir-target-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   fs.writeFileSync(source, "new");
@@ -175,7 +176,7 @@ test("completionTarget honors XDG and BASH_COMPLETION_USER_DIR", () => {
 });
 
 test("installCompletions installs six targets and pins the command name env per pass", () => {
-  const home = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-completions-"));
+  const home = makeTempDir("gc-completions-");
   const calls = [];
   const runner = (bin, args, options) => {
     calls.push({ bin, args, env: options.env });
@@ -198,7 +199,7 @@ test("installCompletions installs six targets and pins the command name env per 
 });
 
 test("installCompletions emits the zsh fpath notice only when zsh files land", () => {
-  const home = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-completions-"));
+  const home = makeTempDir("gc-completions-");
   const ok = { env: {}, runner: () => ({ status: 0, stdout: "# s" }) };
   const result = installCompletions("/fake/gc", home, ok);
   assert.strictEqual(result.installed.length, 6);
@@ -212,7 +213,7 @@ test("installCompletions emits the zsh fpath notice only when zsh files land", (
 });
 
 test("installCompletions skips shadowed command names without touching the other name", () => {
-  const home = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-completions-"));
+  const home = makeTempDir("gc-completions-");
   const result = installCompletions("/fake/gc", home, {
     env: {},
     runner: () => ({ status: 0, stdout: "# s" }),
@@ -225,7 +226,7 @@ test("installCompletions skips shadowed command names without touching the other
 });
 
 test("installCompletions attributes each skip reason", () => {
-  const home = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-completions-"));
+  const home = makeTempDir("gc-completions-");
   const okRunner = () => ({ status: 0, stdout: "# s" });
 
   // 1. The completion command itself fails.
@@ -242,7 +243,7 @@ test("installCompletions attributes each skip reason", () => {
   assert.strictEqual(withSymlink.installed.length, 5);
 
   // 3. The zsh target parent cannot be created (regular file in the way).
-  const home2 = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-completions-"));
+  const home2 = makeTempDir("gc-completions-");
   fs.writeFileSync(path.join(home2, ".zsh"), "not a directory");
   const blocked = installCompletions("/fake/gc", home2, { env: {}, runner: okRunner });
   assert.strictEqual(blocked.installed.length, 4);
@@ -450,7 +451,7 @@ test("Windows PATH guidance never emits PATH commands for an unsafe directory", 
 });
 
 test("windowsPathShadowing classifies providers by old User PATH membership", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-win-shadow-fn-"));
+  const root = makeTempDir("gc-win-shadow-fn-");
   const early = path.join(root, "python");
   const install = path.join(root, "install");
   fs.mkdirSync(early);
@@ -480,7 +481,7 @@ test("windowsPathShadowing classifies providers by old User PATH membership", ()
 });
 
 test("Windows PATH guidance distinguishes reopen-fixable from persistent shadowing", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-win-shadow-guide-"));
+  const root = makeTempDir("gc-win-shadow-guide-");
   const early = path.join(root, "python");
   const install = path.join(root, "install");
   fs.mkdirSync(early);
@@ -514,7 +515,7 @@ test("Windows PATH guidance distinguishes reopen-fixable from persistent shadowi
 });
 
 test("install rollback restores only files touched by the current transaction", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-transaction-"));
+  const root = makeTempDir("gc-install-transaction-");
   const source = path.join(root, "source");
   const first = path.join(root, "gc");
   const second = path.join(root, "gitcode");
@@ -534,7 +535,7 @@ test("install rollback restores only files touched by the current transaction", 
 });
 
 test("install commit removes transaction-scoped backups", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-commit-"));
+  const root = makeTempDir("gc-install-commit-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   fs.writeFileSync(source, "new");
@@ -548,7 +549,7 @@ test("install commit removes transaction-scoped backups", () => {
 test("replacePath applies the helper transform at the wiring level", () => {
   // Guards the P0 wiring itself: without the transform option, the copied
   // helper keeps require("../package.json") and cannot load from a bin dir.
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-helper-wiring-"));
+  const root = makeTempDir("gc-helper-wiring-");
   const copied = path.join(root, "gitcode-update-helper.js");
   const record = replacePath(
     path.join(__dirname, "..", "lib", "bootstrap-update-helper.js"),
@@ -576,7 +577,7 @@ function createFileSymlinkOrSkip(t, target, link) {
 }
 
 test("install transaction migrates a same-directory gitcode alias and restores it on rollback", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-alias-"));
+  const root = makeTempDir("gc-install-alias-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const alias = path.join(root, "gitcode");
@@ -600,7 +601,7 @@ test("install transaction migrates a same-directory gitcode alias and restores i
 });
 
 test("install commit removes the backup of a migrated same-directory alias", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-alias-commit-"));
+  const root = makeTempDir("gc-install-alias-commit-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const alias = path.join(root, "gitcode");
@@ -616,7 +617,7 @@ test("install commit removes the backup of a migrated same-directory alias", (t)
 });
 
 test("install rejects aliases that point anywhere except the sibling gc binary", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-alias-reject-"));
+  const root = makeTempDir("gc-install-alias-reject-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const other = path.join(root, "other");
@@ -640,8 +641,8 @@ test("install rejects a lexical sibling alias that resolves through an external 
     t.skip("nested symlink traversal is a POSIX migration boundary");
     return;
   }
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-alias-traversal-"));
-  const external = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-alias-external-"));
+  const root = makeTempDir("gc-install-alias-traversal-");
+  const external = makeTempDir("gc-install-alias-external-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const hop = path.join(root, "hop");
@@ -666,7 +667,7 @@ test("install rejects a lexical sibling alias that resolves through an external 
 });
 
 test("install still rejects a symlink at the primary gc target", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-primary-reject-"));
+  const root = makeTempDir("gc-install-primary-reject-");
   const source = path.join(root, "source");
   const other = path.join(root, "other");
   const target = path.join(root, "gc");
@@ -680,7 +681,7 @@ test("install still rejects a symlink at the primary gc target", (t) => {
 });
 
 test("install adopts a gitcode symlink left by a classic npm-global install and restores it on rollback", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-npm-global-"));
+  const root = makeTempDir("gc-install-npm-global-");
   const packageBin = path.join(root, "lib", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(packageBin), { recursive: true });
   fs.writeFileSync(packageBin, "old");
@@ -707,7 +708,7 @@ test("install adopts a gitcode symlink left by a classic npm-global install and 
 
 test("install adopts npm-global symlinks for every own npm coordinate", (t) => {
   for (const coordinate of ["@atomgit-cli/cli", "@gitcode-cli/cli", "atomgit-cli"]) {
-    const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-npm-coord-"));
+    const root = makeTempDir("gc-install-npm-coord-");
     const packageBin = path.join(root, "node_modules", ...coordinate.split("/"), "bin", "gc.js");
     fs.mkdirSync(path.dirname(packageBin), { recursive: true });
     fs.writeFileSync(packageBin, "old");
@@ -727,7 +728,7 @@ test("install adopts npm-global symlinks for every own npm coordinate", (t) => {
 });
 
 test("install adopts an npm-global symlink at the primary gc target", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-npm-primary-"));
+  const root = makeTempDir("gc-install-npm-primary-");
   const packageBin = path.join(root, "node_modules", "atomgit-cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(packageBin), { recursive: true });
   fs.writeFileSync(packageBin, "old");
@@ -745,7 +746,7 @@ test("install adopts an npm-global symlink at the primary gc target", (t) => {
 });
 
 test("install adopts a broken npm-global symlink into our own package tree", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-npm-broken-"));
+  const root = makeTempDir("gc-install-npm-broken-");
   const binDir = path.join(root, "bin");
   fs.mkdirSync(binDir);
   const source = path.join(root, "source");
@@ -760,7 +761,7 @@ test("install adopts a broken npm-global symlink into our own package tree", (t)
 });
 
 test("install rejects a symlink into the third-party gitcode-cli package with uninstall guidance", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-third-party-"));
+  const root = makeTempDir("gc-install-third-party-");
   const packageBin = path.join(root, "lib", "node_modules", "gitcode-cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(packageBin), { recursive: true });
   fs.writeFileSync(packageBin, "unrelated");
@@ -786,7 +787,7 @@ test("install rejects a symlink into the third-party gitcode-cli package with un
 });
 
 test("install rejects a foreign symlink with the link target and --target-dir guidance", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-foreign-"));
+  const root = makeTempDir("gc-install-foreign-");
   const source = path.join(root, "source");
   const other = path.join(root, "other");
   const alias = path.join(root, "gitcode");
@@ -805,7 +806,7 @@ test("install rejects a foreign symlink with the link target and --target-dir gu
 });
 
 test("install reports an actionable refusal for a symlink loop at the primary target", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-loop-"));
+  const root = makeTempDir("gc-install-loop-");
   const binDir = path.join(root, "bin");
   fs.mkdirSync(binDir);
   const source = path.join(root, "source");
@@ -823,7 +824,7 @@ test("install reports an actionable refusal for a symlink loop at the primary ta
 });
 
 test("install reports an actionable refusal for a symlink loop at the alias target", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-alias-loop-"));
+  const root = makeTempDir("gc-install-alias-loop-");
   const binDir = path.join(root, "bin");
   fs.mkdirSync(binDir);
   const source = path.join(root, "source");
@@ -843,7 +844,7 @@ test("install reports an actionable refusal for a symlink loop at the alias targ
 });
 
 test("install refuses symlinks inside the nested dependency tree of another package", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-nested-"));
+  const root = makeTempDir("gc-install-nested-");
   const packageBin = path.join(root, "project", "node_modules", "pkg-a", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(packageBin), { recursive: true });
   fs.writeFileSync(packageBin, "old");
@@ -864,8 +865,8 @@ test("install judges npm-global adoption by the resolved path, not the link text
     t.skip("directory symlinks require Windows Developer Mode or elevated privileges");
     return;
   }
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-authority-"));
-  const external = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-authority-external-"));
+  const root = makeTempDir("gc-install-authority-");
+  const external = makeTempDir("gc-install-authority-external-");
   fs.mkdirSync(path.join(root, "lib"));
   fs.mkdirSync(path.join(external, "libs", "@gitcode-cli", "cli", "bin"), { recursive: true });
   const externalBin = path.join(external, "libs", "@gitcode-cli", "cli", "bin", "gc.js");
@@ -884,7 +885,7 @@ test("install judges npm-global adoption by the resolved path, not the link text
 });
 
 test("rollback continues restoring remaining paths after one restore fails", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-rollback-failure-"));
+  const root = makeTempDir("gc-install-rollback-failure-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const blocked = path.join(root, "blocked-directory");
@@ -901,7 +902,7 @@ test("rollback continues restoring remaining paths after one restore fails", () 
 });
 
 test("rollback reports a missing backup and preserves the current target", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-missing-backup-"));
+  const root = makeTempDir("gc-install-missing-backup-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   fs.writeFileSync(source, "new");
@@ -919,7 +920,7 @@ test("rollback reports a missing backup and preserves the current target", () =>
 });
 
 test("replacePath reports both the replacement and internal restore failures", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-internal-restore-"));
+  const root = makeTempDir("gc-install-internal-restore-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const backup = `${target}.backup-internal-restore`;
@@ -947,7 +948,7 @@ test("replacePath reports both the replacement and internal restore failures", (
 });
 
 test("replacePath reports a backup that disappears before internal restore", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-lost-backup-"));
+  const root = makeTempDir("gc-install-lost-backup-");
   const source = path.join(root, "source");
   const target = path.join(root, "gc");
   const backup = `${target}.backup-lost-backup`;
@@ -981,7 +982,7 @@ test("replacePath reports a backup that disappears before internal restore", () 
 });
 
 test("sweepTransactionLeftovers removes stale regular leftovers only", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-sweep-"));
+  const root = makeTempDir("gc-sweep-");
   const now = Date.now();
   const stale = new Date(now - 25 * 60 * 60 * 1000);
   const files = {
@@ -1034,7 +1035,7 @@ test("isTransactionLeftoverName matches only installer transaction artifacts", (
 });
 
 test("foreignChannelHint recognizes pip console scripts and ignores binaries", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-channel-hint-"));
+  const root = makeTempDir("gc-channel-hint-");
   const script = path.join(root, "gitcode");
   fs.writeFileSync(script, "#!/usr/bin/env python3\nimport gc_cli\n");
   assert.match(foreignChannelHint(script), /pip uninstall gitcode-cli/);
@@ -1052,7 +1053,7 @@ test("foreignChannelHint recognizes pip console scripts and ignores binaries", (
 });
 
 test("foreignChannelHint accepts interpreter arguments and Windows PE shims", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-channel-hint-args-"));
+  const root = makeTempDir("gc-channel-hint-args-");
   // Shebangs with interpreter options must be recognized as pip scripts.
   for (const shebang of [
     "#!/usr/bin/env python3 -E",
@@ -1094,7 +1095,7 @@ test("foreignChannelHint accepts interpreter arguments and Windows PE shims", ()
 });
 
 test("acquireInstallLock serializes installs and reclaims stale locks", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-install-lock-"));
+  const root = makeTempDir("gc-install-lock-");
   const lock = acquireInstallLock(root);
   assert.strictEqual(fs.existsSync(lock.path), true);
   // The claim holds the descriptor open for identity-checked release.
@@ -1144,7 +1145,7 @@ test("acquireInstallLock serializes installs and reclaims stale locks", () => {
 });
 
 test("writeCompletionFile never writes through a symlink and replaces atomically", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-completion-"));
+  const root = makeTempDir("gc-completion-");
   const target = path.join(root, "_gc");
   fs.writeFileSync(target, "old");
   assert.deepStrictEqual(writeCompletionFile(target, "new"), { skipped: false });
@@ -1180,7 +1181,7 @@ test("parseInstallArgs accepts --target-dir= forms and dash-prefixed names", () 
 });
 
 test("install gives Homebrew-specific guidance for a brew-owned symlink", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-brew-link-"));
+  const root = makeTempDir("gc-brew-link-");
   const brewBin = path.join(root, "opt", "homebrew", "Cellar", "gc", "0.14.0", "bin", "gc");
   fs.mkdirSync(path.dirname(brewBin), { recursive: true });
   fs.writeFileSync(brewBin, "brew-binary");
@@ -1202,7 +1203,7 @@ test("install gives Homebrew-specific guidance for a brew-owned symlink", (t) =>
 });
 
 test("install gives pipx-specific guidance for a pipx-owned symlink", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-pipx-link-"));
+  const root = makeTempDir("gc-pipx-link-");
   const pipxBin = path.join(root, ".local", "pipx", "venvs", "gitcode-cli", "bin", "gitcode");
   fs.mkdirSync(path.dirname(pipxBin), { recursive: true });
   fs.writeFileSync(pipxBin, "pipx-shim");
@@ -1224,7 +1225,7 @@ test("install gives pipx-specific guidance for a pipx-owned symlink", (t) => {
 });
 
 test("install keeps the generic guidance for a non-pipx directory named pipx", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-pipx-lookalike-"));
+  const root = makeTempDir("gc-pipx-lookalike-");
   const fakeBin = path.join(root, "pipx", "mytool", "bin", "gitcode");
   fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
   fs.writeFileSync(fakeBin, "unrelated");
@@ -1247,7 +1248,7 @@ test("install keeps the generic guidance for a non-pipx directory named pipx", (
 });
 
 test("install refuses a pnpm-global symlink instead of adopting it", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-pnpm-link-"));
+  const root = makeTempDir("gc-pnpm-link-");
   const pnpmBin = path.join(root, ".local", "share", "pnpm", "global", "5", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(pnpmBin), { recursive: true });
   fs.writeFileSync(pnpmBin, "pnpm-wrapper");
@@ -1271,7 +1272,7 @@ test("install refuses a pnpm-global symlink instead of adopting it", (t) => {
 });
 
 test("install refuses a pnpm symlink with an absolute target or a broken link", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-pnpm-abs-"));
+  const root = makeTempDir("gc-pnpm-abs-");
   const pnpmBin = path.join(root, "pnpm", "global", "5", "node_modules", "atomgit-cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(pnpmBin), { recursive: true });
   fs.writeFileSync(pnpmBin, "pnpm-wrapper");
@@ -1305,7 +1306,7 @@ test("install refuses a pnpm symlink with an absolute target or a broken link", 
 });
 
 test("install refuses to replace a pip console script instead of warn-and-destroy", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-pip-script-"));
+  const root = makeTempDir("gc-pip-script-");
   const binDir = path.join(root, "bin");
   fs.mkdirSync(binDir);
   const source = path.join(root, "source");
@@ -1332,7 +1333,7 @@ test("install refuses to replace a pip console script instead of warn-and-destro
 });
 
 test("chooseGlobalBinDir avoids the Homebrew domain when the layout is present", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-brew-skip-"));
+  const root = makeTempDir("gc-brew-skip-");
   const fakeCellar = path.join(root, "Cellar");
   fs.mkdirSync(fakeCellar);
   const fallback = path.join(root, "local-bin");
@@ -1350,7 +1351,7 @@ test("chooseGlobalBinDir avoids the Homebrew domain when the layout is present",
 });
 
 test("install gives uv-specific guidance for a uv tool symlink", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-uv-link-"));
+  const root = makeTempDir("gc-uv-link-");
   const uvBin = path.join(root, ".local", "share", "uv", "tools", "gitcode-cli", "bin", "gc");
   fs.mkdirSync(path.dirname(uvBin), { recursive: true });
   fs.writeFileSync(uvBin, "uv-shim");
@@ -1373,7 +1374,7 @@ test("install gives uv-specific guidance for a uv tool symlink", (t) => {
 });
 
 test("install gives yarn-specific guidance for a yarn global symlink", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-yarn-link-"));
+  const root = makeTempDir("gc-yarn-link-");
   const yarnBin = path.join(root, ".config", "yarn", "global", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(yarnBin), { recursive: true });
   fs.writeFileSync(yarnBin, "yarn-wrapper");
@@ -1396,7 +1397,7 @@ test("install gives yarn-specific guidance for a yarn global symlink", (t) => {
 });
 
 test("firstProviderOnPath resolves the earliest provider and skips broken links", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-provider-path-"));
+  const root = makeTempDir("gc-provider-path-");
   const early = path.join(root, "early");
   const late = path.join(root, "late");
   fs.mkdirSync(early);
@@ -1419,7 +1420,7 @@ test("firstProviderOnPath resolves the earliest provider and skips broken links"
 });
 
 test("install refuses a yarn symlink from the Windows default global layout", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-yarn-win-"));
+  const root = makeTempDir("gc-yarn-win-");
   const yarnBin = path.join(root, "AppData", "Local", "Yarn", "Data", "global", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(yarnBin), { recursive: true });
   fs.writeFileSync(yarnBin, "yarn-wrapper");
@@ -1442,7 +1443,7 @@ test("install refuses a yarn symlink from the Windows default global layout", (t
 });
 
 test("install refuses a bun global symlink with bun-specific guidance", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-bun-link-"));
+  const root = makeTempDir("gc-bun-link-");
   const bunBin = path.join(root, ".bun", "install", "global", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(bunBin), { recursive: true });
   fs.writeFileSync(bunBin, "bun-wrapper");
@@ -1465,7 +1466,7 @@ test("install refuses a bun global symlink with bun-specific guidance", (t) => {
 });
 
 test("a project-level pnpm .bin symlink gets project-scoped removal guidance", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-pnpm-proj-"));
+  const root = makeTempDir("gc-pnpm-proj-");
   const storeBin = path.join(root, "proj", "node_modules", ".pnpm", "@gitcode-cli+cli@1.0.0", "node_modules", "@gitcode-cli", "cli", "bin", "gc.js");
   fs.mkdirSync(path.dirname(storeBin), { recursive: true });
   fs.writeFileSync(storeBin, "pnpm-wrapper");
@@ -1488,7 +1489,7 @@ test("a project-level pnpm .bin symlink gets project-scoped removal guidance", (
 });
 
 test("foreignChannelHint routes uv and pipx console scripts to their own guidance", () => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-hint-channels-"));
+  const root = makeTempDir("gc-hint-channels-");
   const uvScript = path.join(root, "gc");
   fs.writeFileSync(uvScript, "#!/home/u/.local/share/uv/tools/gitcode-cli/bin/python\nimport gc_cli\n");
   assert.match(foreignChannelHint(uvScript), /uv tool uninstall gitcode-cli/);
@@ -1507,7 +1508,7 @@ test("a dangling symlink at the lock path fails with explicit guidance", (t) => 
     t.skip("POSIX symlink-at-lock semantics only");
     return;
   }
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-lock-symlink-"));
+  const root = makeTempDir("gc-lock-symlink-");
   fs.symlinkSync("nowhere", path.join(root, ".gc-install-lock"), "file");
   assert.throws(() => acquireInstallLock(root), /symbolic link; remove it manually/);
 });
@@ -1523,7 +1524,7 @@ test("completionTarget produces both gc and gitcode names", () => {
 });
 
 test("install gives Homebrew guidance for an Intel Mac Cellar symlink", (t) => {
-  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "gc-cellar-case-"));
+  const root = makeTempDir("gc-cellar-case-");
   const brewBin = path.join(root, "usr", "local", "Cellar", "gc", "0.14.0", "bin", "gc");
   fs.mkdirSync(path.dirname(brewBin), { recursive: true });
   fs.writeFileSync(brewBin, "brew-binary");

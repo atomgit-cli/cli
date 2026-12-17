@@ -11,6 +11,7 @@ const {
   CHECK_ATTEMPTS, acquireLock, compareVersions, latestVersion, npmCommand, parseArgs, stableVersion, summarizeError,
   updateMode, updaterEnvironment, withNpmIsolation,
 } = require("../lib/bootstrap-update-helper");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 test("bootstrap updater accepts only stable versions", () => {
   assert.deepStrictEqual(stableVersion("1.2.3"), [1, 2, 3]);
@@ -19,7 +20,7 @@ test("bootstrap updater accepts only stable versions", () => {
 });
 
 test("bootstrap updater parses detached update arguments", () => {
-  const manifest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gc-manifest-")), "install.json");
+  const manifest = path.join(makeTempDir("gc-manifest-"), "install.json");
   assert.deepStrictEqual(
     parseArgs(["--background", "--force", "--parent-pid", "42", "--manifest", manifest]),
     { background: true, check: false, force: true, json: false, manifest, parentPid: 42 }
@@ -27,7 +28,7 @@ test("bootstrap updater parses detached update arguments", () => {
 });
 
 test("bootstrap updater honors enterprise update mode", () => {
-  assert.strictEqual(updateMode({ GC_CONFIG_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "gc-config-")) }), "notify");
+  assert.strictEqual(updateMode({ GC_CONFIG_DIR: makeTempDir("gc-config-") }), "notify");
   assert.strictEqual(updateMode({ GC_UPDATE_MODE: "notify" }), "notify");
   assert.strictEqual(updateMode({ GC_UPDATE_MODE: "off" }), "off");
 });
@@ -74,21 +75,21 @@ function flakyNpmStub(dir, failures, version = "0.0.2") {
 }
 
 test("bootstrap registry checks retry transient failures before giving up", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-retry-"));
+  const dir = makeTempDir("gc-bootstrap-retry-");
   const { stub, attemptsFile } = flakyNpmStub(dir, CHECK_ATTEMPTS - 1);
   assert.strictEqual(latestVersion({ npm: stub }), "0.0.2");
   assert.strictEqual(Number(fs.readFileSync(attemptsFile, "utf8")), CHECK_ATTEMPTS);
 });
 
 test("bootstrap registry checks fail after exhausting the retry budget", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-retry-exhaust-"));
+  const dir = makeTempDir("gc-bootstrap-retry-exhaust-");
   const { stub, attemptsFile } = flakyNpmStub(dir, CHECK_ATTEMPTS);
   assert.throws(() => latestVersion({ npm: stub }), /ECONNRESET/);
   assert.strictEqual(Number(fs.readFileSync(attemptsFile, "utf8")), CHECK_ATTEMPTS);
 });
 
 test("bootstrap registry checks fail fast on deterministic errors", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-e404-"));
+  const dir = makeTempDir("gc-bootstrap-e404-");
   const attemptsFile = path.join(dir, "attempts");
   const stub = path.join(dir, "e404-npm-cli.js");
   fs.writeFileSync(stub, [
@@ -123,7 +124,7 @@ function npmCalls(stub) {
 }
 
 test("bootstrap latest-version checks query the installed coordinate on the official registry", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-args-"));
+  const dir = makeTempDir("gc-bootstrap-view-args-");
   const stub = npmViewStub(dir, '[\n  "0.0.2"\n]\n');
   assert.strictEqual(latestVersion({ npm: stub }), "0.0.2");
   const argv = npmCalls(stub)[0];
@@ -137,12 +138,12 @@ test("bootstrap latest-version checks query the installed coordinate on the offi
 });
 
 test("bootstrap latest-version checks unwrap the array that npm 12 prints for a single field", () => {
-  const stub = npmViewStub(fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-array-")), '[\n  "0.0.2"\n]\n');
+  const stub = npmViewStub(makeTempDir("gc-bootstrap-view-array-"), '[\n  "0.0.2"\n]\n');
   assert.strictEqual(latestVersion({ npm: stub }), "0.0.2");
 });
 
 test("bootstrap latest-version checks reject npm view output that is not exactly one stable version", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-unexpected-"));
+  const dir = makeTempDir("gc-bootstrap-view-unexpected-");
   const outputs = [
     "[]\n", '["0.0.2", "0.0.3"]\n', '[["0.0.2"]]\n', '[{"version": "0.0.2"}]\n', "[2]\n", "[null]\n", "[{}]\n", "[true]\n", '{"latest": "0.0.2"}\n',
     '"0.0.2-rc.1"\n', '["0.0.2-rc.1"]\n', "null\n", "4\n",
@@ -156,7 +157,7 @@ test("bootstrap latest-version checks reject npm view output that is not exactly
 });
 
 test("rejected npm view output is reported in a bounded message", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-message-"));
+  const dir = makeTempDir("gc-bootstrap-view-message-");
   // A plain string keeps the message it always had, so a failure already
   // recorded for it keeps its fingerprint.
   assert.throws(
@@ -181,7 +182,7 @@ test("rejected npm view output is reported in a bounded message", () => {
 });
 
 test("bootstrap latest-version checks fail when npm prints something that is not JSON", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-view-not-json-"));
+  const dir = makeTempDir("gc-bootstrap-view-not-json-");
   [["empty.js", ""], ["plain.js", "latest=0.0.2\n"]].forEach(([name, stdout]) => {
     const stub = npmViewStub(dir, stdout, name);
     assert.throws(() => latestVersion({ npm: stub }), SyntaxError, JSON.stringify(stdout));
@@ -192,7 +193,7 @@ test("bootstrap latest-version checks fail when npm prints something that is not
 test("bootstrap --check --json reports the latest version as a string when npm prints an array", { timeout: 30000 }, () => {
   // The Go side decodes this object into a struct whose `latest` is a string;
   // an array there fails `gitcode update`. Only `--check` does not decode it.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-array-"));
+  const root = makeTempDir("gc-bootstrap-array-");
   const stub = npmViewStub(root, '[\n  "0.0.2"\n]\n');
   const manifestFile = path.join(root, "install.json");
   fs.writeFileSync(manifestFile, JSON.stringify({
@@ -215,7 +216,7 @@ test("bootstrap --check --json reports the latest version as a string when npm p
 });
 
 test("a prerelease bootstrap current is reported as available", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-prerelease-"));
+  const root = makeTempDir("gc-bootstrap-prerelease-");
   const { stub } = flakyNpmStub(root, 0, "0.0.2");
   const manifestFile = path.join(root, "install.json");
   fs.writeFileSync(manifestFile, JSON.stringify({
@@ -238,7 +239,7 @@ test("a prerelease bootstrap current is reported as available", { timeout: 30000
 });
 
 test("bootstrap background current check queues no summary and clears stale notices", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-current-"));
+  const root = makeTempDir("gc-bootstrap-current-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const { stub } = flakyNpmStub(root, 0, "0.0.1");
@@ -265,7 +266,7 @@ test("bootstrap background current check queues no summary and clears stale noti
 });
 
 test("bootstrap state lands under the package/npm-bootstrap directory", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-scoped-"));
+  const root = makeTempDir("gc-bootstrap-scoped-");
   const { stub } = flakyNpmStub(root, 0, "0.0.1");
   const manifestFile = path.join(root, "install.json");
   fs.writeFileSync(manifestFile, JSON.stringify({
@@ -299,7 +300,7 @@ test("bootstrap state lands under the package/npm-bootstrap directory", { timeou
 });
 
 test("an invalid manifest is recorded as a permanent failure", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-permanent-"));
+  const root = makeTempDir("gc-bootstrap-permanent-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const manifestFile = path.join(root, "install.json");
@@ -321,7 +322,7 @@ test("an invalid manifest is recorded as a permanent failure", { timeout: 30000 
 });
 
 test("a permanent failure stops scheduled helper runs even when due", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-perm-gate-"));
+  const root = makeTempDir("gc-bootstrap-perm-gate-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const { stub } = flakyNpmStub(root, 99, "9.9.9");
@@ -354,7 +355,7 @@ test("a permanent failure stops scheduled helper runs even when due", { timeout:
 });
 
 test("an unwritable update.log never turns a successful bootstrap check into a failure", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-log-fail-"));
+  const root = makeTempDir("gc-bootstrap-log-fail-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   // A directory at the log path makes appendFileSync fail (EISDIR); the
@@ -393,7 +394,7 @@ test("bootstrap --json reports argument errors as JSON", () => {
 });
 
 test("a background bootstrap update re-checks the TTL under the lock", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-cached-"));
+  const root = makeTempDir("gc-bootstrap-cached-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const { stub, attemptsFile } = flakyNpmStub(root, 0, "9.9.9");
@@ -427,7 +428,7 @@ test("an explicit --force update after a foreground check still installs (Go upd
   // --background --force. The under-lock TTL recheck must not swallow that
   // forced spawn on the nextCheck the check itself just wrote (the regression
   // the fifth review found: the install silently never happened).
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-force-chain-"));
+  const root = makeTempDir("gc-bootstrap-force-chain-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const { stub, attemptsFile } = flakyNpmStub(root, 0, "9.9.9");
@@ -481,7 +482,7 @@ test("an explicit --force update after a foreground check still installs (Go upd
 });
 
 test("bootstrap stale-lock reclamation stays single-owner under a reclaim race", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-lock-race-"));
+  const root = makeTempDir("gc-bootstrap-lock-race-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const lockFile = path.join(stateDir, "update-state.json.lock");
@@ -507,7 +508,7 @@ test("bootstrap stale-lock reclamation stays single-owner under a reclaim race",
 });
 
 test("bootstrap failure state writes respect the cross-process lock", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-lock-fail-"));
+  const root = makeTempDir("gc-bootstrap-lock-fail-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const stateFile = path.join(stateDir, "update-state.json");
@@ -533,7 +534,7 @@ test("bootstrap failure state writes respect the cross-process lock", () => {
 });
 
 test("bootstrap failure summaries carry the real error instead of a dead-end notice", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-bg-fail-"));
+  const root = makeTempDir("gc-bootstrap-bg-fail-");
   const stateDir = path.join(root, "state");
   const { stub } = flakyNpmStub(root, Infinity);
   const manifestFile = path.join(root, "install.json");
@@ -594,7 +595,7 @@ test("bootstrap updater parseArgs accepts =value forms for all its flags", () =>
 });
 
 test("a transient bootstrap failure over an existing pause keeps the remain-paused guidance", { timeout: 30000 }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-bootstrap-sticky-"));
+  const root = makeTempDir("gc-bootstrap-sticky-");
   const stateDir = path.join(root, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   // An earlier permanent failure paused the checks; a new transient error

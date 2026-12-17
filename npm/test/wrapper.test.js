@@ -10,8 +10,8 @@ const assert = require("node:assert");
 const { execFileSync } = require("child_process");
 const pkg = require("../package.json");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 const WRAPPER = path.join(__dirname, "..", "bin", "gc.js");
 
@@ -35,7 +35,7 @@ function runWrapper(args, env) {
 test("wrapper exits 127 with a clear message when the binary is missing (ENOENT)", () => {
   // Point the wrapper at a guaranteed-empty temp dir so the ENOENT path is
   // deterministic whether or not real binaries are bundled in this checkout.
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "gc-platforms-empty-"));
+  const empty = makeTempDir("gc-platforms-empty-");
   const r = runWrapper(["version"], { GC_PLATFORMS_DIR: empty });
   assert.strictEqual(r.status, 127);
   assert.match(r.stderr, /gc binary not found/);
@@ -54,7 +54,7 @@ test("wrapper passes the discovered distribution to the binary with npm fallback
   // Copy the wrapper's package tree (bin/, lib/, package.json) into a temp
   // root so metadata discovery writes there instead of this checkout.
   const makeTree = () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-wrapper-dist-"));
+    const root = makeTempDir("gc-wrapper-dist-");
     fs.mkdirSync(path.join(root, "bin"), { recursive: true });
     fs.mkdirSync(path.join(root, "lib"), { recursive: true });
     fs.copyFileSync(path.join(source, "bin", "gc.js"), path.join(root, "bin", "gc.js"));
@@ -91,7 +91,7 @@ test("wrapper passes the discovered distribution to the binary with npm fallback
   );
 
   // When discovery cannot run npm at all, the wrapper falls back to npm.
-  const brokenNpm = fs.mkdtempSync(path.join(os.tmpdir(), "gc-wrapper-failnpm-"));
+  const brokenNpm = makeTempDir("gc-wrapper-failnpm-");
   const failJs = path.join(brokenNpm, "npm-cli.js");
   fs.writeFileSync(failJs, "process.exit(1);\n");
   assert.strictEqual(distributionOf(makeTree(), { npm_execpath: failJs }), "npm");

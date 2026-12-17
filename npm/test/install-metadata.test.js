@@ -8,7 +8,6 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const pkgName = require("../package.json").name;
 const {
@@ -20,9 +19,10 @@ const {
   stateDir,
 } = require("../lib/install-metadata");
 const { healthCheckEnvironment } = require("../lib/update");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 function tempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return makeTempDir(prefix);
 }
 
 // Mirrors the layout npm itself uses on the host so ensureInstallMetadata can
