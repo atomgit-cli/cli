@@ -57,12 +57,16 @@ func NewCmdLogout(f *cmdutil.Factory, runF func(*LogoutOptions) error) *cobra.Co
 
 				Non-interactive mode: Requires --yes to skip confirmation.
 		`),
+		// The success line mirrors a bare logout with an active account:
+		// the message names the removed account (issue 678), so the example
+		// shows the username form, not the host-only no-op form (issue 700).
+		// Pinned by TestLogoutExampleMatchesActiveAccountOutput.
 		Example: heredoc.Doc(`
 			# Interactive logout with confirmation
 			$ gc auth logout
 			! This will log out of gitcode.com
 			Type the hostname to confirm: gitcode.com
-			✓ Cleared stored authentication for gitcode.com
+			✓ Cleared stored authentication for username on gitcode.com
 
 			# Logout a specific stored account (positional, equals --username)
 			$ gc auth logout second-account --yes

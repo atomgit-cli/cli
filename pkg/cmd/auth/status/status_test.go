@@ -1048,6 +1048,204 @@ func TestStatusRunInvalidEnvTokenUnresolvableConfigJSON(t *testing.T) {
 	}
 }
 
+// Issue 700: when the config-dir variable is set but not absolute (a
+// relative path or a literal "~"), the broken-environment note must point
+// at the absolute-path requirement instead of telling the user to set a
+// variable that is already set. Covers the not-logged-in call site for the
+// non-absolute shapes, including GC_CONFIG_DIR taking priority over an
+// absolute home; the missing-home negative pin below keeps the original
+// guidance for the genuinely-missing case.
+func TestStatusRunNonAbsoluteConfigDirHintsAbsolutePath(t *testing.T) {
+	tests := []struct {
+		name    string
+		set     map[string]string
+		absHome bool
+	}{
+		{
+			name: "literal tilde home",
+			set:  map[string]string{"HOME": "~", "USERPROFILE": "~", "GC_CONFIG_DIR": ""},
+		},
+		{
+			name: "relative home",
+			set:  map[string]string{"HOME": "relative-home", "USERPROFILE": "relative-home", "GC_CONFIG_DIR": ""},
+		},
+		{
+			name: "relative GC_CONFIG_DIR",
+			set:  map[string]string{"HOME": "", "USERPROFILE": "", "GC_CONFIG_DIR": "relative-config"},
+		},
+		{
+			// GC_CONFIG_DIR wins over the home lookup: a relative value must
+			// fail closed even when a perfectly absolute home exists.
+			name:    "relative GC_CONFIG_DIR overrides absolute home",
+			set:     map[string]string{"GC_CONFIG_DIR": "relative-config"},
+			absHome: true,
+		},
+		{
+			name:    "literal tilde GC_CONFIG_DIR overrides absolute home",
+			set:     map[string]string{"GC_CONFIG_DIR": "~"},
+			absHome: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GC_TOKEN", "")
+			t.Setenv("GITCODE_TOKEN", "")
+			t.Setenv("GC_HOST", "")
+			if tt.absHome {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("USERPROFILE", home)
+			}
+			for name, value := range tt.set {
+				t.Setenv(name, value)
+			}
+
+			io, _, out, errOut := iostreams.Test()
+			opts := &StatusOptions{
+				IO:         io,
+				HttpClient: func() (*http.Client, error) { return &http.Client{}, nil },
+				Config:     func() (config.Config, error) { return config.New(), nil },
+			}
+			err := statusRun(opts)
+			if err == nil {
+				t.Fatal("statusRun() error = nil, want auth error")
+			}
+			if got := cmdutil.ExitCode(err); got != cmdutil.ExitAuth {
+				t.Fatalf("ExitCode() = %d, want %d (ExitAuth — the hint changes no exit semantics)", got, cmdutil.ExitAuth)
+			}
+			for _, want := range []string{
+				"not visible in this environment",
+				"to an absolute path",
+				`not a relative path or a literal "~"`,
+			} {
+				if !strings.Contains(errOut.String(), want) {
+					t.Fatalf("stderr = %q, want %q mentioned (the tail must name the absolute-path requirement)",
+						errOut.String(), want)
+				}
+			}
+			if out.String() != "" {
+				t.Fatalf("failure diagnostics must stay off stdout: %q", out.String())
+			}
+		})
+	}
+}
+
+// Issue 700 negative pin: with no home and no GC_CONFIG_DIR the original
+// "set the variable" guidance stays — the absolute-path tail belongs to the
+// already-set-but-relative case only. Without this pin a regression that
+// appends the absolute-path tail everywhere would pass silently.
+func TestStatusRunMissingHomeKeepsSetVariableGuidance(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("GC_CONFIG_DIR", "")
+	t.Setenv("GC_TOKEN", "")
+	t.Setenv("GITCODE_TOKEN", "")
+	t.Setenv("GC_HOST", "")
+
+	io, _, _, errOut := iostreams.Test()
+	opts := &StatusOptions{
+		IO:         io,
+		HttpClient: func() (*http.Client, error) { return &http.Client{}, nil },
+		Config:     func() (config.Config, error) { return config.New(), nil },
+	}
+	if err := statusRun(opts); err == nil {
+		t.Fatal("statusRun() error = nil, want auth error")
+	}
+	if !strings.Contains(errOut.String(), "set HOME (USERPROFILE on Windows) or GC_CONFIG_DIR") {
+		t.Fatalf("stderr = %q, want the original set-variable guidance", errOut.String())
+	}
+	if strings.Contains(errOut.String(), "absolute path") {
+		t.Fatalf("stderr = %q — the absolute-path tail belongs to the non-absolute case only", errOut.String())
+	}
+}
+
+// Issue 700: the invalid-env-token branch appends the same note after the
+// env-token guidance (issue 681); a non-absolute config dir must get the
+// absolute-path tail at that second call site too.
+func TestStatusRunInvalidEnvTokenNonAbsoluteConfigHintsAbsolutePath(t *testing.T) {
+	t.Setenv("HOME", "~")
+	t.Setenv("USERPROFILE", "~")
+	t.Setenv("GC_CONFIG_DIR", "")
+	t.Setenv("GC_HOST", "")
+	t.Setenv("GC_TOKEN", "bad-token")
+	t.Setenv("GITCODE_TOKEN", "")
+	t.Setenv("SHELL", "/bin/bash")
+
+	io, _, out, errOut := iostreams.Test()
+	opts := &StatusOptions{
+		IO: io,
+		HttpClient: func() (*http.Client, error) {
+			return &http.Client{
+				Transport: testutil.NewRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusUnauthorized,
+						Header:     make(http.Header),
+						Body:       ioNopCloser(`{"message":"invalid token"}`),
+					}, nil
+				}),
+			}, nil
+		},
+		Config: func() (config.Config, error) { return config.New(), nil },
+	}
+
+	err := statusRun(opts)
+	if err == nil {
+		t.Fatal("statusRun() error = nil, want auth error")
+	}
+	if got := cmdutil.ExitCode(err); got != cmdutil.ExitAuth {
+		t.Fatalf("ExitCode() = %d, want %d (ExitAuth)", got, cmdutil.ExitAuth)
+	}
+	for _, want := range []string{
+		"Token is invalid or expired",
+		"not visible in this environment",
+		"to an absolute path",
+	} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("stderr = %q, want %q mentioned", errOut.String(), want)
+		}
+	}
+	if strings.Contains(errOut.String(), "bad-token") {
+		t.Fatalf("stderr must not leak the token value: %q", errOut.String())
+	}
+	if out.String() != "" {
+		t.Fatalf("failure diagnostics must stay off stdout: %q", out.String())
+	}
+}
+
+// Issue 700 JSON contract: a non-absolute config dir is still an
+// unresolvable environment — config_dir_unresolvable stays true and the
+// payload shape is unchanged (the fix is plain-text only; the hint never
+// leaks into JSON mode).
+func TestStatusRunNonAbsoluteConfigDirJSONGainsField(t *testing.T) {
+	t.Setenv("HOME", "~")
+	t.Setenv("USERPROFILE", "~")
+	t.Setenv("GC_CONFIG_DIR", "")
+	t.Setenv("GC_TOKEN", "")
+	t.Setenv("GITCODE_TOKEN", "")
+	t.Setenv("GC_HOST", "")
+
+	io, _, out, errOut := iostreams.Test()
+	opts := &StatusOptions{
+		IO:         io,
+		JSON:       true,
+		HttpClient: func() (*http.Client, error) { return &http.Client{}, nil },
+		Config:     func() (config.Config, error) { return config.New(), nil },
+	}
+	err := statusRun(opts)
+	if err == nil {
+		t.Fatal("statusRun() error = nil, want auth error")
+	}
+	if strings.Contains(errOut.String(), "not visible in this environment") {
+		t.Fatalf("stderr = %q — the hint must not leak into JSON mode", errOut.String())
+	}
+	got := strings.TrimSpace(out.String())
+	want := "{\n  \"hostname\": \"gitcode.com\",\n  \"logged_in\": false,\n  \"token_valid\": false,\n" +
+		"  \"config_dir_unresolvable\": true\n}"
+	if got != want {
+		t.Fatalf("JSON output = %q, want %q", got, want)
+	}
+}
+
 func TestStatusAuthFailureJSONModeWithEnvSourceStaysPureJSON(t *testing.T) {
 	t.Setenv("GC_HOST", "")
 	t.Setenv("GC_TOKEN", "env-token")

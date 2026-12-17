@@ -128,7 +128,7 @@ gc-agent auth status  # 查看该账号状态；主 gc 命令仍用主账号
 ### auth status
 
 - 按统一优先级解析当前活动 token
-- 配置目录不可解析时，未登录的纯文本输出追加一行 stderr 提示（区分"环境坏"与"全新安装"）；`--json` 模式不输出该提示，改为在未登录或令牌校验没有通过时输出 `config_dir_unresolvable: true`（可解析或登录成功时不输出该字段）
+- 配置目录不可解析时，未登录的纯文本输出追加一行 stderr 提示（区分"环境坏"与"全新安装"；提示尾部区分两种情况：没有可用的 HOME/GC_CONFIG_DIR 时提示设置变量，变量已设但不是绝对路径时提示改为绝对路径）；`--json` 模式不输出该提示，改为在未登录或令牌校验没有通过时输出 `config_dir_unresolvable: true`（可解析或登录成功时不输出该字段）
 - 显示 token 来源：`GC_TOKEN`、`GITCODE_TOKEN` 或 `config`
 - token 失效或过期且来源为环境变量时，不再建议单纯 re-login（环境变量会继续覆盖新登录），改为向 stderr 输出与 `auth login` 同风格的可复制处理方案：方案 A 含完整登录步骤并停用环境变量定义，方案 B 更新环境变量的值；两条方案均以 `gc auth status` 验证收尾，方案 A 的验证在新开终端执行（仅文本输出模式；`--json` 模式不输出该指引，stdout 保持纯 JSON，退出码仍为 `4`）
 - token 来源为本地配置时，维持 "To re-authenticate, run: gc auth login" 提示不变

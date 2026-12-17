@@ -621,3 +621,46 @@ func TestLogoutRunTargetedEchoesUsername(t *testing.T) {
 		t.Fatalf("success message missing username: %q", out.String())
 	}
 }
+
+// Issue 700: the help example's success line must match what a bare logout
+// actually prints with an active account — the message names the removed
+// account (issue 678), not just the host. The expected line is derived from
+// the real output, so a future message change fails here until the example
+// is updated too.
+func TestLogoutExampleMatchesActiveAccountOutput(t *testing.T) {
+	t.Setenv("GC_CONFIG_DIR", t.TempDir())
+	t.Setenv("GC_TOKEN", "")
+	t.Setenv("GITCODE_TOKEN", "")
+	t.Setenv("GC_HOST", "")
+
+	cfg := config.New()
+	if _, err := cfg.Authentication().Login("gitcode.com", "username", "stored-token", "https", false); err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+
+	io, _, out, _ := iostreams.Test()
+	opts := &LogoutOptions{
+		IO:     io,
+		Config: func() (config.Config, error) { return cfg, nil },
+		Yes:    true,
+	}
+	if err := logoutRun(opts); err != nil {
+		t.Fatalf("logoutRun() error = %v", err)
+	}
+
+	var successLine string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "✓ Cleared stored authentication") {
+			successLine = line
+			break
+		}
+	}
+	if successLine != "✓ Cleared stored authentication for username on gitcode.com" {
+		t.Fatalf("success line = %q, want the active-account form (stdout: %q)", successLine, out.String())
+	}
+
+	cmd := NewCmdLogout(cmdutil.TestFactory(), nil)
+	if !strings.Contains(cmd.Example, successLine) {
+		t.Fatalf("help example does not match the actual success output %q:\n%s", successLine, cmd.Example)
+	}
+}
