@@ -149,7 +149,7 @@ func statusRun(opts *StatusOptions) error {
 		// Plain text only — the JSON field set is byte-stable.
 		if cfg.ResolutionErr() != nil {
 			fmt.Fprintf(opts.IO.ErrOut, "\n")
-			fmt.Fprintf(opts.IO.ErrOut, "  %s Note: the config directory is unresolvable; stored logins are not visible in this environment — set HOME (USERPROFILE on Windows) or GC_CONFIG_DIR\n", cs.Yellow("!"))
+			fmt.Fprint(opts.IO.ErrOut, configDirNote(cs, cfg.ResolutionErr()))
 		}
 		fmt.Fprintf(opts.IO.ErrOut, "\n")
 		fmt.Fprintf(opts.IO.ErrOut, "To authenticate, run: gc auth login\n")
@@ -218,7 +218,7 @@ func statusRun(opts *StatusOptions) error {
 				// only to land on a silent "not logged in".
 				if cfg.ResolutionErr() != nil {
 					fmt.Fprintf(opts.IO.ErrOut, "\n")
-					fmt.Fprintf(opts.IO.ErrOut, "  %s Note: the config directory is unresolvable; stored logins are not visible in this environment — set HOME (USERPROFILE on Windows) or GC_CONFIG_DIR\n", cs.Yellow("!"))
+					fmt.Fprint(opts.IO.ErrOut, configDirNote(cs, cfg.ResolutionErr()))
 				}
 			} else {
 				fmt.Fprintf(opts.IO.ErrOut, "To re-authenticate, run: gc auth login\n")
@@ -255,4 +255,21 @@ func statusRun(opts *StatusOptions) error {
 	}
 
 	return nil
+}
+
+// configDirNote renders the one-line broken-environment note shared by the
+// not-logged-in and invalid-env-token branches. The remediation tail follows
+// the actual resolution failure: a missing home keeps the "set the variable"
+// guidance, while a relative or literal-"~" value points at the absolute-path
+// requirement instead — the variable is already set, so telling the user to
+// set it is a dead end (issue 700; the tail agrees with the write-side
+// ErrConfigDirNotAbsolute message).
+func configDirNote(cs *iostreams.ColorScheme, resolutionErr error) string {
+	tail := "set HOME (USERPROFILE on Windows) or GC_CONFIG_DIR"
+	if errors.Is(resolutionErr, config.ErrConfigDirNotAbsolute) {
+		tail = `set HOME (USERPROFILE on Windows) or GC_CONFIG_DIR to an absolute path, not a relative path or a literal "~"`
+	}
+	return fmt.Sprintf(
+		"  %s Note: the config directory is unresolvable; stored logins are not visible in this environment — %s\n",
+		cs.Yellow("!"), tail)
 }
