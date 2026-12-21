@@ -12,6 +12,12 @@
 // A process-exit hook is used instead of TestContext.after() because
 // package.json supports Node >= 18 while t.after() only exists from Node
 // 18.8 onward; the exit hook behaves the same on every supported version.
+//
+// Cleanup must tolerate platform error-code variance: Node's fs.rmSync is
+// implemented with std::filesystem::remove_all, and libc++ (macOS) reports
+// ENOTEMPTY where libstdc++ (Linux) reports EACCES for read-only trees
+// (https://github.com/nodejs/node/pull/66065). On POSIX any rmSync failure
+// therefore triggers a permission-repair retry, not just EACCES/EPERM.
 
 const fs = require("fs");
 const os = require("os");
@@ -42,14 +48,17 @@ function removeTree(dir) {
   try {
     fs.rmSync(dir, options);
     return;
-  } catch (error) {
-    // Tests may leave POSIX directories read-only (chmod 0o555); repair the
-    // permission bits and retry once. Transient Windows locks are covered by
-    // rmSync's own retries above.
-    if (process.platform === "win32" || (error.code !== "EACCES" && error.code !== "EPERM")) {
-      return;
-    }
+  } catch {
+    // Fall through to the permission-repair retry on POSIX below.
   }
+  // Windows locks and read-only attributes are covered by rmSync's own
+  // retries and read-only clearing; chmod is advisory there.
+  if (process.platform === "win32") {
+    return;
+  }
+  // Tests may leave POSIX directories read-only (chmod 0o555). Repair the
+  // permission bits and retry once, regardless of the error code: libc++
+  // surfaces the child's EACCES as the parent's ENOTEMPTY (see header).
   try {
     makeTreeWritable(dir);
     fs.rmSync(dir, options);
@@ -115,6 +124,39 @@ if (require.main === module) {
     cleanupTempDirs();
     assert.strictEqual(fs.existsSync(root), false);
   });
+
+  // Node's rmSync (std::filesystem::remove_all) reports different error codes
+  // for read-only trees depending on the C++ standard library: libstdc++
+  // (Linux) says EACCES, libc++ (macOS) says ENOTEMPTY. Inject each code to
+  // pin the repair path on every platform without needing that platform.
+  for (const code of ["ENOTEMPTY", "EACCES", "EPERM"]) {
+    test(`cleanup repairs the tree after an injected rmSync ${code}`, () => {
+      const dir = makeTempDir("gc-temp-helper-inject-");
+      const realRmSync = fs.rmSync;
+      let injected = false;
+      fs.rmSync = (target, opts) => {
+        if (!injected && target === dir) {
+          injected = true;
+          const error = new Error(`injected ${code}`);
+          error.code = code;
+          throw error;
+        }
+        return realRmSync(target, opts);
+      };
+      try {
+        cleanupTempDirs();
+        if (process.platform === "win32") {
+          // win32 relies on rmSync's own retries; no chmod repair is attempted.
+          assert.strictEqual(fs.existsSync(dir), true);
+          realRmSync(dir, { recursive: true, force: true });
+        } else {
+          assert.strictEqual(fs.existsSync(dir), false);
+        }
+      } finally {
+        fs.rmSync = realRmSync;
+      }
+    });
+  }
 
   test("a failing test process still cleans up its temp directories", () => {
     const scratch = makeTempDir("gc-temp-helper-fail-");
