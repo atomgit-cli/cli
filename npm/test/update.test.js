@@ -37,9 +37,10 @@ const {
   writeJSON,
 } = require("../lib/update");
 const { parseArgs } = require("../lib/update-helper");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 function stateEnv() {
-  return { GC_STATE_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "gc-update-state-")) };
+  return { GC_STATE_DIR: makeTempDir("gc-update-state-") };
 }
 
 test("accepts only stable semantic versions and compares without downgrading", () => {
@@ -89,7 +90,7 @@ test("npm calls isolate config and override scoped registries before exec argume
 });
 
 (pkgName.startsWith("@") ? test : test.skip)("npm isolation overrides conflicting user and project scoped registries", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-registry-isolation-"));
+  const root = makeTempDir("gc-npm-registry-isolation-");
   const home = path.join(root, "home");
   const project = path.join(root, "project");
   fs.mkdirSync(home);
@@ -119,7 +120,7 @@ test("npm calls isolate config and override scoped registries before exec argume
 test("npm isolation overrides a conflicting default registry for every coordinate", () => {
   // Unscoped names have no scope-registry key; the global --registry flag is
   // their only defense against a hijacked user/project npmrc.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-registry-isolation-"));
+  const root = makeTempDir("gc-npm-registry-isolation-");
   const home = path.join(root, "home");
   const project = path.join(root, "project");
   fs.mkdirSync(home);
@@ -147,7 +148,7 @@ test("npm isolation overrides a conflicting default registry for every coordinat
 });
 
 test("latest-version checks query the installed coordinate on the official registry", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-"));
+  const root = makeTempDir("gc-npm-view-");
   const argvFile = path.join(root, "argv.json");
   const stub = path.join(root, "npm-cli.js");
   fs.writeFileSync(stub, [
@@ -186,7 +187,7 @@ function npmCalls(stub) {
 }
 
 test("latest-version checks unwrap the array that npm 12 prints for a single field", () => {
-  const stub = npmViewStub(fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-array-")), '[\n  "1.2.3"\n]\n');
+  const stub = npmViewStub(makeTempDir("gc-npm-view-array-"), '[\n  "1.2.3"\n]\n');
   assert.strictEqual(checkLatest({ npm: stub }), "1.2.3");
   // Control for the call counts asserted in the other tests of this file:
   // the stub records every call, not only the first one.
@@ -195,7 +196,7 @@ test("latest-version checks unwrap the array that npm 12 prints for a single fie
 });
 
 test("latest-version checks reject npm view output that is not exactly one stable version", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-unexpected-"));
+  const dir = makeTempDir("gc-npm-view-unexpected-");
   const outputs = [
     "[]\n", '["1.2.3", "1.2.4"]\n', '[["1.2.3"]]\n', '[{"version": "1.2.3"}]\n', "[1]\n", "[null]\n", "[{}]\n", "[true]\n", '{"latest": "1.2.3"}\n',
     '"1.2.3-rc.1"\n', '["1.2.3-rc.1"]\n', "null\n", "123\n",
@@ -209,7 +210,7 @@ test("latest-version checks reject npm view output that is not exactly one stabl
 });
 
 test("rejected npm view output is reported in a bounded message", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-message-"));
+  const dir = makeTempDir("gc-npm-view-message-");
   // A plain string keeps the message it always had, so a failure already
   // recorded for it keeps its fingerprint.
   assert.throws(
@@ -234,7 +235,7 @@ test("rejected npm view output is reported in a bounded message", () => {
 });
 
 test("latest-version checks fail when npm prints something that is not JSON", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-view-not-json-"));
+  const dir = makeTempDir("gc-npm-view-not-json-");
   [["empty.js", ""], ["plain.js", "latest=0.18.0\n"]].forEach(([name, stdout]) => {
     const stub = npmViewStub(dir, stdout, name);
     assert.throws(() => checkLatest({ npm: stub }), SyntaxError, JSON.stringify(stdout));
@@ -245,11 +246,11 @@ test("latest-version checks fail when npm prints something that is not JSON", ()
 test("update results report the latest version as a string when npm prints an array", { timeout: 30000 }, () => {
   // `gitcode update --check --json` prints this result object as-is, so `latest`
   // must be a string, not the array npm 12 prints.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-array-"));
+  const dir = makeTempDir("gc-runupdate-array-");
   const stateDir = path.join(dir, "state");
   const stateFile = path.join(stateDir, "update-state.json");
-  const current = npmViewStub(fs.mkdtempSync(path.join(dir, "current-")), '[\n  "0.0.1"\n]\n');
-  const available = npmViewStub(fs.mkdtempSync(path.join(dir, "available-")), '[\n  "9.9.9"\n]\n');
+  const current = npmViewStub(makeTempDir("current-", dir), '[\n  "0.0.1"\n]\n');
+  const available = npmViewStub(makeTempDir("available-", dir), '[\n  "9.9.9"\n]\n');
   const previousStateDir = process.env.GC_STATE_DIR;
   process.env.GC_STATE_DIR = stateDir;
   try {
@@ -287,21 +288,21 @@ function flakyNpmStub(dir, failures, version = "1.2.3") {
 }
 
 test("registry checks retry transient failures before giving up", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-retry-"));
+  const dir = makeTempDir("gc-npm-retry-");
   const { stub, attemptsFile } = flakyNpmStub(dir, 2);
   assert.strictEqual(checkLatest({ npm: stub }), "1.2.3");
   assert.strictEqual(Number(fs.readFileSync(attemptsFile, "utf8")), 3);
 });
 
 test("registry checks fail after exhausting the retry budget", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-retry-exhaust-"));
+  const dir = makeTempDir("gc-npm-retry-exhaust-");
   const { stub, attemptsFile } = flakyNpmStub(dir, 3);
   assert.throws(() => checkLatest({ npm: stub }), /ECONNRESET/);
   assert.strictEqual(Number(fs.readFileSync(attemptsFile, "utf8")), 3);
 });
 
 test("deterministic registry errors fail fast without retrying", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-npm-e404-"));
+  const dir = makeTempDir("gc-npm-e404-");
   const attemptsFile = path.join(dir, "attempts");
   const stub = path.join(dir, "e404-npm-cli.js");
   fs.writeFileSync(stub, [
@@ -328,7 +329,7 @@ test("a prerelease current version is an upgrade path, garbage is not", () => {
 });
 
 test("a failed rollback tells the user how to recover manually", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-rollback-fail-"));
+  const dir = makeTempDir("gc-runupdate-rollback-fail-");
   const stateDir = path.join(dir, "state");
   const stub = path.join(dir, "install-fail-npm-cli.js");
   fs.writeFileSync(stub, [
@@ -358,7 +359,7 @@ test("a failed rollback tells the user how to recover manually", { timeout: 3000
 });
 
 test("a foreground failure surfaces the full summary and never re-queues it", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-foreground-"));
+  const dir = makeTempDir("gc-runupdate-foreground-");
   const stateDir = path.join(dir, "state");
   const stateFile = path.join(stateDir, "update-state.json");
   const { stub } = flakyNpmStub(dir, 99, "0.0.2");
@@ -411,7 +412,7 @@ test("a foreground failure surfaces the full summary and never re-queues it", { 
 });
 
 test("a failed state write never turns a successful update into a failure", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-statefail-"));
+  const dir = makeTempDir("gc-runupdate-statefail-");
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   const { stub } = flakyNpmStub(dir, 0, "0.0.1");
@@ -436,7 +437,7 @@ test("a failed state write never turns a successful update into a failure", { ti
 });
 
 test("runUpdate failure summaries carry the real error for the next launch", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-fail-"));
+  const dir = makeTempDir("gc-runupdate-fail-");
   const stateDir = path.join(dir, "state");
   const { stub } = flakyNpmStub(dir, Infinity);
   const stateFile = path.join(stateDir, "update-state.json");
@@ -498,7 +499,7 @@ test("permanentUpdateError classifies only retry-unrepairable failures", () => {
 });
 
 test("failed checks back off progressively and deduplicate summaries by fingerprint", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-backoff-"));
+  const dir = makeTempDir("gc-runupdate-backoff-");
   const stateDir = path.join(dir, "state");
   const stateFile = path.join(stateDir, "update-state.json");
   const { stub } = flakyNpmStub(dir, 99, "0.0.2");
@@ -559,7 +560,7 @@ test("failed checks back off progressively and deduplicate summaries by fingerpr
 });
 
 test("a current check queues no next-launch summary and clears stale notices", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-current-"));
+  const dir = makeTempDir("gc-runupdate-current-");
   const stateDir = path.join(dir, "state");
   const stateFile = path.join(stateDir, "update-state.json");
   writeJSON(stateFile, { summary: { message: "GitCode CLI 9.9.9 is available.", shown: false } });
@@ -583,7 +584,7 @@ test("a current check queues no next-launch summary and clears stale notices", {
 });
 
 test("an available update still queues the next-launch summary", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-available-"));
+  const dir = makeTempDir("gc-runupdate-available-");
   const stateDir = path.join(dir, "state");
   const stateFile = path.join(stateDir, "update-state.json");
   const { stub } = flakyNpmStub(dir, 0, "9.9.9");
@@ -607,7 +608,7 @@ test("an available update still queues the next-launch summary", { timeout: 3000
 });
 
 test("an unwritable update.log never turns a successful check into a failure", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-log-fail-"));
+  const dir = makeTempDir("gc-runupdate-log-fail-");
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(stateDir);
   fs.mkdirSync(path.join(stateDir, "update.log"), { recursive: false });
@@ -660,7 +661,7 @@ test("disables updates for explicit opt-out, CI, non-interactive, and off mode",
 });
 
 test("mode defaults to notify and honors the environment", () => {
-  assert.strictEqual(updateMode({ GC_CONFIG_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "gc-config-")) }), "notify");
+  assert.strictEqual(updateMode({ GC_CONFIG_DIR: makeTempDir("gc-config-") }), "notify");
   assert.strictEqual(updateMode({ GC_UPDATE_MODE: "notify" }), "notify");
 });
 
@@ -676,7 +677,7 @@ test("TTL prevents a background check until it expires", () => {
 });
 
 test("a background update re-checks the TTL under the lock and stays cached", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-cached-"));
+  const dir = makeTempDir("gc-runupdate-cached-");
   const stateDir = path.join(dir, "state");
   const stateFile = path.join(stateDir, "update-state.json");
   const { stub, attemptsFile } = flakyNpmStub(dir, 0, "9.9.9");
@@ -707,7 +708,7 @@ test("a background update re-checks the TTL under the lock and stays cached", { 
 });
 
 test("cross-process lock permits only one owner", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-update-lock-"));
+  const dir = makeTempDir("gc-update-lock-");
   const lock = path.join(dir, "update.lock");
   const first = acquireLock(lock);
   assert.notStrictEqual(first, null);
@@ -719,7 +720,7 @@ test("cross-process lock permits only one owner", () => {
 });
 
 test("the losing reclaimer of a stale lock does not double-hold", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-update-lock-race-"));
+  const dir = makeTempDir("gc-update-lock-race-");
   const lock = path.join(dir, "update.lock");
   const stale = new Date(Date.now() - 16 * 60 * 1000);
   fs.writeFileSync(lock, "");
@@ -744,7 +745,7 @@ test("the losing reclaimer of a stale lock does not double-hold", () => {
 });
 
 test("a reclaimer that steals a fresh lock restores it and yields", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-update-lock-steal-"));
+  const dir = makeTempDir("gc-update-lock-steal-");
   const lock = path.join(dir, "update.lock");
   const stale = new Date(Date.now() - 16 * 60 * 1000);
   fs.writeFileSync(lock, "");
@@ -770,7 +771,7 @@ test("a reclaimer that steals a fresh lock restores it and yields", () => {
 });
 
 test("writeJSON cleans up its temp file when the rename fails", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-writejson-fail-"));
+  const root = makeTempDir("gc-writejson-fail-");
   const target = path.join(root, "update-state.json");
   const originalRenameSync = fs.renameSync;
   try {
@@ -788,7 +789,7 @@ test("writeJSON cleans up its temp file when the rename fails", () => {
 });
 
 test("writeJSON retries a transient rename failure without destroying the target", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-writejson-retry-"));
+  const root = makeTempDir("gc-writejson-retry-");
   const target = path.join(root, "update-state.json");
   fs.writeFileSync(target, '{"mine":true}');
   const originalRenameSync = fs.renameSync;
@@ -812,7 +813,7 @@ test("writeJSON retries a transient rename failure without destroying the target
 });
 
 test("releaseLock never removes a reclaimed lock it no longer holds", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-releaselock-"));
+  const root = makeTempDir("gc-releaselock-");
   const lock = path.join(root, "update-state.json.lock");
   const first = acquireLock(lock);
   assert.notStrictEqual(first, null);
@@ -830,7 +831,7 @@ test("releaseLock never removes a reclaimed lock it no longer holds", () => {
 });
 
 test("update state paths are scoped per package and channel unless overridden", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-state-path-"));
+  const root = makeTempDir("gc-state-path-");
   const env = { XDG_STATE_HOME: root, LOCALAPPDATA: path.join(root, "la") };
   const base = process.platform === "win32"
     ? path.join(root, "la", "gitcode-cli")
@@ -913,7 +914,7 @@ test("health check child environment keeps the npm prefix but still strips regis
 });
 
 test("an env-prefixed global self-update records npm metadata and drops the stale discovery cache", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-env-prefix-update-"));
+  const dir = makeTempDir("gc-env-prefix-update-");
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   // A stale discovery cache recorded for an env-prefixed global install would
@@ -1010,7 +1011,7 @@ test("installedPackageRoot and globalWrapper follow each platform's npm layout",
 });
 
 test("a failed metadata write-back still completes the update and clears the discovery cache", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-metadata-write-fail-"));
+  const dir = makeTempDir("gc-metadata-write-fail-");
   const state = path.join(dir, "state");
   fs.mkdirSync(state, { recursive: true });
   const cachePath = path.join(state, "discovery-cache.json");
@@ -1063,7 +1064,7 @@ test("a failed metadata write-back still completes the update and clears the dis
 });
 
 test("consecutive self-updates advance the recorded version and clear the cache each time", { timeout: 60000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-multi-self-update-"));
+  const dir = makeTempDir("gc-multi-self-update-");
   const state = path.join(dir, "state");
   fs.mkdirSync(state, { recursive: true });
   const cachePath = path.join(state, "discovery-cache.json");
@@ -1140,7 +1141,7 @@ test("consecutive self-updates advance the recorded version and clear the cache 
 });
 
 test("a background update re-checks mode=off under the lock and stays disabled", { timeout: 30000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-runupdate-off-"));
+  const dir = makeTempDir("gc-runupdate-off-");
   const stateDir = path.join(dir, "state");
   const { stub, attemptsFile } = flakyNpmStub(dir, 0, "9.9.9");
   const stateFile = path.join(stateDir, "update-state.json");
@@ -1163,7 +1164,7 @@ test("a background update re-checks mode=off under the lock and stays disabled",
 });
 
 test("updateMode trims whitespace from env and config values", () => {
-  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-config-trim-"));
+  const configDir = makeTempDir("gc-config-trim-");
   fs.writeFileSync(path.join(configDir, "config.json"),
     JSON.stringify({ hosts: { "gitcode.com": { "update.mode": " off\r" } } }));
   assert.strictEqual(updateMode({ GC_CONFIG_DIR: configDir }), "off", "CRLF-contaminated config values must trim");
@@ -1172,7 +1173,7 @@ test("updateMode trims whitespace from env and config values", () => {
 });
 
 test("releaseLock refuses to remove a lock whose content names another pid", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-release-pid-"));
+  const dir = makeTempDir("gc-release-pid-");
   const lock = path.join(dir, "update-state.json.lock");
   const first = acquireLock(lock);
   assert.notStrictEqual(first, null);

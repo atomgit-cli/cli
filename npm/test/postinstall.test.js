@@ -3,17 +3,17 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { commandCandidates, discoverGlobalInstall, normalizePath, pathConflict, pathEntries, windowsExecutableExtensions, writeInstallMetadata } = require("../lib/install-metadata");
 const { isGlobalInstall, runPostinstall } = require("../lib/postinstall");
+const { makeTempDir } = require("./helpers/temp-dir");
 
 test("normalizes Windows paths case-insensitively and trims separators", () => {
   assert.strictEqual(normalizePath("C:\\Users\\WPF\\npm\\", true), normalizePath("c:\\users\\wpf\\npm", true));
 });
 
 test("finds a command shadowing the npm global bin", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-path-test-"));
+  const root = makeTempDir("gc-path-test-");
   const oldBin = path.join(root, "python");
   const npmBin = path.join(root, "npm");
   fs.mkdirSync(oldBin);
@@ -34,7 +34,7 @@ test("finds a command shadowing the npm global bin", () => {
 });
 
 test("reports a gc-only provider shadowing the npm global bin", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-path-gc-"));
+  const root = makeTempDir("gc-path-gc-");
   const oldBin = path.join(root, "brew");
   const npmBin = path.join(root, "npm");
   fs.mkdirSync(oldBin);
@@ -136,7 +136,7 @@ test("runtime discovery recognizes pnpm installs without invoking npm", () => {
 });
 
 test("postinstall records pnpm global installs as pnpm, never as npm", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-postinstall-pnpm-"));
+  const root = makeTempDir("gc-postinstall-pnpm-");
   const packageRoot = path.join(root, "lib", "node_modules", "@gitcode-cli", "cli");
   fs.mkdirSync(packageRoot, { recursive: true });
   const chunks = [];
@@ -155,7 +155,7 @@ test("postinstall records pnpm global installs as pnpm, never as npm", () => {
 });
 
 test("postinstall keeps recording npm global installs as npm", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-postinstall-npm-"));
+  const root = makeTempDir("gc-postinstall-npm-");
   const packageRoot = path.join(root, "lib", "node_modules", "@gitcode-cli", "cli");
   fs.mkdirSync(packageRoot, { recursive: true });
   runPostinstall(
@@ -169,7 +169,7 @@ test("postinstall keeps recording npm global installs as npm", () => {
 });
 
 test("postinstall warns per command name when a foreign provider shadows the npm bin", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-postinstall-shadow-"));
+  const root = makeTempDir("gc-postinstall-shadow-");
   const isWin = process.platform === "win32";
   const oldBin = path.join(root, "brew");
   const npmPrefix = path.join(root, "npm");
@@ -245,7 +245,7 @@ test("an npm-global install under a pnpm user agent is confirmed via npm root -g
 });
 
 test("writeInstallMetadata cleans up its temp file when the rename fails", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-metadata-fail-"));
+  const root = makeTempDir("gc-metadata-fail-");
   const originalRenameSync = fs.renameSync;
   try {
     fs.renameSync = () => {
@@ -266,14 +266,14 @@ test("writeInstallMetadata stays readable by other users in shared directories",
     // Windows ignores the POSIX permission bits; the mode is advisory only.
     return;
   }
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-metadata-mode-"));
+  const root = makeTempDir("gc-metadata-mode-");
   writeInstallMetadata(root, { distribution: "npm" });
   const mode = fs.statSync(path.join(root, ".gitcode-install.json")).mode & 0o777;
   assert.strictEqual(mode, 0o644, "shared bin directories must keep the manifest world-readable");
 });
 
 test("isPnpmEnvironment recognizes custom PNPM_HOME via the resolved store layout", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-pnpm-custom-"));
+  const root = makeTempDir("gc-pnpm-custom-");
   // A custom-named pnpm global root: no "pnpm" in the path, no user agent —
   // only the resolved store layout (global/<ver>/.pnpm/<pkg>/...) says pnpm.
   const storePkg = path.join(root, "jsbins", "global", "5", ".pnpm", "@gitcode-cli+cli@1.0.0", "node_modules", "@gitcode-cli", "cli");
@@ -291,8 +291,8 @@ test("isPnpmEnvironment recognizes custom PNPM_HOME via the resolved store layou
 });
 
 test("discovery caches to the state dir when the package root is read-only", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gc-discovery-cache-"));
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-discovery-state-"));
+  const root = makeTempDir("gc-discovery-cache-");
+  const stateDir = makeTempDir("gc-discovery-state-");
   const packageRoot = path.join(root, "lib", "node_modules", "@gitcode-cli", "cli");
   fs.mkdirSync(packageRoot, { recursive: true });
   const { ensureInstallMetadata } = require("../lib/install-metadata");
